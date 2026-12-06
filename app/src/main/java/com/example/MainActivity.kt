@@ -107,9 +107,11 @@ import com.example.ui.viewmodel.WatchlistFilter
 import com.example.ui.viewmodel.WatchlistUiState
 import com.example.ui.viewmodel.WatchlistViewModel
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.flow.flowOf
 
 private const val ROUTE_SEARCH = "search"
 private const val ROUTE_LIBRARIES = "libraries"
@@ -145,16 +147,24 @@ fun StreamAtlasApp(
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
-    val currentUser by Firebase.auth
-        .authStateFlow()
-        .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
+    val isFirebaseReady = remember(context) {
+        FirebaseApp.getApps(context).isNotEmpty()
+    }
+    val authFlow = remember(isFirebaseReady) {
+        if (isFirebaseReady) Firebase.auth.authStateFlow() else flowOf<FirebaseUser?>(null)
+    }
+    val currentUser by authFlow.collectAsStateWithLifecycle(
+        initialValue = if (isFirebaseReady) Firebase.auth.currentUser else null
+    )
 
-    LaunchedEffect(Unit) {
-        attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            scope = scope
-        )
+    LaunchedEffect(isFirebaseReady) {
+        if (isFirebaseReady) {
+            attemptAutoSignIn(
+                context = context,
+                credentialManager = credentialManager,
+                scope = scope
+            )
+        }
     }
 
     val user = currentUser
