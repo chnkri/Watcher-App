@@ -1,0 +1,133 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- HARDENED PRIMITIVE HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidCountryCodeList(listVal) {
+      return listVal is list &&
+             listVal.size() <= 50 &&
+             (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() == 2));
+    }
+
+    // --- VALIDATION BLUEPRINT: WatchlistItem ---
+    function isValidWatchlistItem(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.userId.size() >= 1 &&
+             data.userId.size() <= 128 &&
+             data.titleId is string &&
+             data.titleId.size() >= 1 &&
+             data.titleId.size() <= 128 &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 300 &&
+             data.mediaType is string &&
+             (data.mediaType == 'MOVIE' || data.mediaType == 'SERIES') &&
+             data.alertEnabled is bool &&
+             data.watched is bool &&
+             isValidCountryCodeList(data.availableCountryCodes) &&
+             isValidCountryCodeList(data.newlyAvailableCountryCodes) &&
+             (!('releaseYear' in data) || data.releaseYear == null || (data.releaseYear is int && data.releaseYear >= 1850 && data.releaseYear <= 2100)) &&
+             (!('posterUrl' in data) || data.posterUrl == null || (data.posterUrl is string && data.posterUrl.size() <= 600)) &&
+             (!('shortDescription' in data) || data.shortDescription == null || (data.shortDescription is string && data.shortDescription.size() <= 2000)) &&
+             (!('imdbScore' in data) || data.imdbScore == null || (data.imdbScore is number && data.imdbScore >= 0 && data.imdbScore <= 10)) &&
+             (!('justWatchPath' in data) || data.justWatchPath == null || (data.justWatchPath is string && data.justWatchPath.size() <= 300)) &&
+             (!('lastCheckedAt' in data) || data.lastCheckedAt == null || (data.lastCheckedAt is timestamp && data.lastCheckedAt <= request.time)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    // --- COLLECTION: /users/{userId}/watchlist/{itemId} ---
+    match /users/{userId}/watchlist/{itemId} {
+      allow get: if isOwner(userId) && isValidId(itemId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(itemId) &&
+                       incoming().keys().hasAll([
+                         'userId',
+                         'titleId',
+                         'title',
+                         'mediaType',
+                         'alertEnabled',
+                         'watched',
+                         'availableCountryCodes',
+                         'newlyAvailableCountryCodes',
+                         'createdAt',
+                         'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId',
+                         'titleId',
+                         'title',
+                         'mediaType',
+                         'releaseYear',
+                         'posterUrl',
+                         'shortDescription',
+                         'imdbScore',
+                         'justWatchPath',
+                         'alertEnabled',
+                         'watched',
+                         'availableCountryCodes',
+                         'newlyAvailableCountryCodes',
+                         'lastCheckedAt',
+                         'createdAt',
+                         'updatedAt'
+                       ]) &&
+                       isValidWatchlistItem(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(itemId) &&
+                       isValidWatchlistItem(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().titleId == existing().titleId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Action 1: Toggle alert preference
+                         incoming().diff(existing()).affectedKeys().hasOnly(['alertEnabled', 'updatedAt']) ||
+                         // Action 2: Toggle watched state
+                         incoming().diff(existing()).affectedKeys().hasOnly(['watched', 'updatedAt']) ||
+                         // Action 3: Dismiss new availability badge
+                         incoming().diff(existing()).affectedKeys().hasOnly(['newlyAvailableCountryCodes', 'updatedAt']) ||
+                         // Action 4: Record availability scan result
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'availableCountryCodes',
+                           'newlyAvailableCountryCodes',
+                           'lastCheckedAt',
+                           'updatedAt'
+                         ])
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(itemId);
+    }
+  }
+}

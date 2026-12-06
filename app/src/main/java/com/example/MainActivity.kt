@@ -1,0 +1,741 @@
+package com.example
+
+import android.graphics.Color
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.example.alerts.NetflixAlertNotifier
+import com.example.alerts.WatchlistAlertScheduler
+import com.example.data.firebase.attemptAutoSignIn
+import com.example.data.firebase.authStateFlow
+import com.example.data.firebase.configureAppCheck
+import com.example.data.firebase.signOutUser
+import com.example.data.model.RottenTomatoesRating
+import com.example.data.model.StreamingTitle
+import com.example.data.model.WatchlistItem
+import com.example.data.repository.StreamingRepository
+import com.example.data.repository.WatchlistRepository
+import com.example.ui.components.HomeRegionPickerDialog
+import com.example.ui.components.luxuryHairlineBorder
+import com.example.ui.components.sPenHoverGlow
+import com.example.ui.screens.CountriesScreen
+import com.example.ui.screens.SearchScreen
+import com.example.ui.screens.TitleDetailScreen
+import com.example.ui.screens.WatchlistAuthScreen
+import com.example.ui.screens.WatchlistScreen
+import com.example.ui.theme.StreamAtlasTheme
+import com.example.ui.viewmodel.RecommendationsUiState
+import com.example.ui.viewmodel.StreamAtlasViewModel
+import com.example.ui.viewmodel.WatchlistFilter
+import com.example.ui.viewmodel.WatchlistUiState
+import com.example.ui.viewmodel.WatchlistViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+
+private const val ROUTE_SEARCH = "search"
+private const val ROUTE_LIBRARIES = "libraries"
+private const val ROUTE_WATCHLIST = "watchlist"
+private const val ROUTE_DETAIL = "title_detail"
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
+        NetflixAlertNotifier.ensureChannel(this)
+        val openWatchlistInitially =
+            intent?.getBooleanExtra(NetflixAlertNotifier.EXTRA_OPEN_WATCHLIST, false) == true
+
+        setContent {
+            StreamAtlasTheme {
+                StreamAtlasApp(openWatchlistInitially = openWatchlistInitially)
+            }
+        }
+    }
+}
+
+@Composable
+fun StreamAtlasApp(
+    openWatchlistInitially: Boolean = false,
+    streamViewModel: StreamAtlasViewModel = viewModel()
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    val currentUser by Firebase.auth
+        .authStateFlow()
+        .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
+
+    LaunchedEffect(Unit) {
+        attemptAutoSignIn(
+            context = context,
+            credentialManager = credentialManager,
+            scope = scope
+        )
+    }
+
+    val user = currentUser
+    if (user == null) {
+        StreamAtlasShell(
+            streamViewModel = streamViewModel,
+            currentUser = null,
+            watchlistViewModel = null,
+            openWatchlistInitially = openWatchlistInitially,
+            onSignOut = {}
+        )
+    } else {
+        key(user.uid) {
+            val watchlistViewModel: WatchlistViewModel = viewModel(
+                key = user.uid,
+                factory = viewModelFactory {
+                    initializer {
+                        val app = checkNotNull(this[APPLICATION_KEY]) {
+                            "APPLICATION_KEY missing from CreationExtras"
+                        }
+                        val databaseId = app.getString(R.string.firestore_database_id)
+                        val db = FirebaseFirestore.getInstance(databaseId)
+                        WatchlistViewModel(
+                            watchlistRepository = WatchlistRepository(db),
+                            streamingRepository = StreamingRepository(),
+                            currentUserId = user.uid,
+                            appContext = app.applicationContext
+                        )
+                    }
+                }
+            )
+
+            StreamAtlasShell(
+                streamViewModel = streamViewModel,
+                currentUser = user,
+                watchlistViewModel = watchlistViewModel,
+                openWatchlistInitially = openWatchlistInitially,
+                onSignOut = {
+                    WatchlistAlertScheduler.cancelPeriodicChecks(context)
+                    signOutUser(
+                        credentialManager = credentialManager,
+                        scope = scope
+                    )
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun StreamAtlasShell(
+    streamViewModel: StreamAtlasViewModel,
+    currentUser: FirebaseUser?,
+    watchlistViewModel: WatchlistViewModel?,
+    openWatchlistInitially: Boolean,
+    onSignOut: () -> Unit
+) {
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route ?: ROUTE_SEARCH
+
+    val searchState by streamViewModel.searchTabState.collectAsStateWithLifecycle()
+    val librariesState by streamViewModel.librariesTabState.collectAsStateWithLifecycle()
+    val detailState by streamViewModel.detailState.collectAsStateWithLifecycle()
+    val homeCountry by streamViewModel.homeCountry.collectAsStateWithLifecycle()
+    val recentSearches by streamViewModel.recentSearches.collectAsStateWithLifecycle()
+
+    val watchlistState: WatchlistUiState = watchlistViewModel
+        ?.watchlistState
+        ?.collectAsStateWithLifecycle()
+        ?.value ?: WatchlistUiState.Success(emptyList())
+    val watchlistFilter: WatchlistFilter = watchlistViewModel
+        ?.selectedFilter
+        ?.collectAsStateWithLifecycle()
+        ?.value ?: WatchlistFilter.ALL
+    val isCheckingAlerts: Boolean = watchlistViewModel
+        ?.isCheckingAlerts
+        ?.collectAsStateWithLifecycle()
+        ?.value ?: false
+    val checkProgressText: String? = watchlistViewModel
+        ?.checkProgressText
+        ?.collectAsStateWithLifecycle()
+        ?.value
+    val feedbackMessage: String? = watchlistViewModel
+        ?.feedbackMessage
+        ?.collectAsStateWithLifecycle()
+        ?.value
+    val watchlistRatings: Map<String, RottenTomatoesRating> = watchlistViewModel
+        ?.watchlistRatings
+        ?.collectAsStateWithLifecycle()
+        ?.value ?: emptyMap()
+    val recommendationsState: RecommendationsUiState = watchlistViewModel
+        ?.recommendationsState
+        ?.collectAsStateWithLifecycle()
+        ?.value ?: RecommendationsUiState.Idle
+
+    val savedTitleIds: Set<String> = remember(watchlistState) {
+        val items = (watchlistState as? WatchlistUiState.Success)?.items.orEmpty()
+        buildSet {
+            items.forEach { item ->
+                if (item.titleId.isNotBlank()) add(item.titleId)
+                if (item.id.isNotBlank()) add(item.id)
+            }
+        }
+    }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(feedbackMessage) {
+        if (feedbackMessage != null) {
+            snackbarHostState.showSnackbar(feedbackMessage)
+            watchlistViewModel?.consumeFeedbackMessage()
+        }
+    }
+
+    var showHomeRegionDialog by rememberSaveable { mutableStateOf(false) }
+
+    val unreadAlertCount = remember(watchlistState) {
+        (watchlistState as? WatchlistUiState.Success)
+            ?.items
+            ?.count { it.newlyAvailableCountryCodes.isNotEmpty() }
+            ?: 0
+    }
+
+    val showChrome = currentRoute == ROUTE_SEARCH ||
+        currentRoute == ROUTE_LIBRARIES ||
+        currentRoute == ROUTE_WATCHLIST
+
+    val navigateToTab: (String) -> Unit = { route ->
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    val openTitle: (StreamingTitle) -> Unit = { title ->
+        streamViewModel.openTitleDetail(title)
+        navController.navigate(ROUTE_DETAIL) {
+            launchSingleTop = true
+        }
+    }
+
+    val startRoute = if (openWatchlistInitially) ROUTE_WATCHLIST else ROUTE_SEARCH
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useNavigationRail = maxWidth >= 600.dp
+
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            snackbarHost = {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .padding(
+                            bottom = if (showChrome && !useNavigationRail) 92.dp else 16.dp,
+                            start = 16.dp,
+                            end = 16.dp
+                        )
+                ) { data ->
+                    Snackbar(
+                        snackbarData = data,
+                        shape = RoundedCornerShape(16.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        actionColor = MaterialTheme.colorScheme.secondary
+                    )
+                }
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    if (showChrome && useNavigationRail) {
+                        NavigationRail(
+                            containerColor = MaterialTheme.colorScheme.background,
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .statusBarsPadding()
+                                .displayCutoutPadding()
+                                .navigationBarsPadding()
+                        ) {
+                            Spacer(modifier = Modifier.size(12.dp))
+                            NavigationRailItem(
+                                selected = currentRoute == ROUTE_SEARCH,
+                                onClick = { navigateToTab(ROUTE_SEARCH) },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (currentRoute == ROUTE_SEARCH) {
+                                            Icons.Rounded.Search
+                                        } else {
+                                            Icons.Outlined.Search
+                                        },
+                                        contentDescription = stringResource(R.string.nav_search)
+                                    )
+                                },
+                                label = { Text(text = stringResource(R.string.nav_search)) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.onPrimary,
+                                    selectedTextColor = MaterialTheme.colorScheme.secondary,
+                                    indicatorColor = MaterialTheme.colorScheme.primary,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
+                                modifier = Modifier.testTag("rail_tab_search")
+                            )
+                            NavigationRailItem(
+                                selected = currentRoute == ROUTE_LIBRARIES,
+                                onClick = { navigateToTab(ROUTE_LIBRARIES) },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (currentRoute == ROUTE_LIBRARIES) {
+                                            Icons.Rounded.Public
+                                        } else {
+                                            Icons.Outlined.Public
+                                        },
+                                        contentDescription = stringResource(R.string.nav_libraries)
+                                    )
+                                },
+                                label = { Text(text = stringResource(R.string.nav_libraries)) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.onPrimary,
+                                    selectedTextColor = MaterialTheme.colorScheme.secondary,
+                                    indicatorColor = MaterialTheme.colorScheme.primary,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
+                                modifier = Modifier.testTag("rail_tab_libraries")
+                            )
+                            NavigationRailItem(
+                                selected = currentRoute == ROUTE_WATCHLIST,
+                                onClick = { navigateToTab(ROUTE_WATCHLIST) },
+                                icon = {
+                                    BadgedBox(
+                                        badge = {
+                                            if (unreadAlertCount > 0) {
+                                                Badge(
+                                                    containerColor = MaterialTheme.colorScheme.secondary,
+                                                    contentColor = MaterialTheme.colorScheme.onSecondary
+                                                ) {
+                                                    Text(text = unreadAlertCount.toString())
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = if (currentRoute == ROUTE_WATCHLIST) {
+                                                Icons.Rounded.Bookmark
+                                            } else {
+                                                Icons.Outlined.BookmarkBorder
+                                            },
+                                            contentDescription = stringResource(R.string.nav_watchlist)
+                                        )
+                                    }
+                                },
+                                label = { Text(text = stringResource(R.string.nav_watchlist)) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.onPrimary,
+                                    selectedTextColor = MaterialTheme.colorScheme.secondary,
+                                    indicatorColor = MaterialTheme.colorScheme.primary,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
+                                modifier = Modifier.testTag("rail_tab_watchlist")
+                            )
+                        }
+                        VerticalDivider(
+                            thickness = 0.75.dp,
+                            color = MaterialTheme.colorScheme.outline
+                        )
+                    }
+
+                    NavHost(
+                        navController = navController,
+                        startDestination = startRoute,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                    composable(ROUTE_SEARCH) {
+                        SearchScreen(
+                            state = searchState,
+                            homeCountry = homeCountry,
+                            recentSearches = recentSearches,
+                            onQueryChanged = streamViewModel::onQueryChanged,
+                            onSearchSubmitted = streamViewModel::onSearchSubmitted,
+                            onClearSearch = streamViewModel::onClearSearch,
+                            onMediaFilterChanged = streamViewModel::onSearchMediaFilterChanged,
+                            onClearRecentSearches = streamViewModel::clearRecentSearches,
+                            onOpenHomeRegionPicker = { showHomeRegionDialog = true },
+                            onTitleClick = openTitle,
+                            onRetry = streamViewModel::retrySearchOrTrending
+                        )
+                    }
+
+                    composable(ROUTE_LIBRARIES) {
+                        CountriesScreen(
+                            state = librariesState,
+                            homeCountry = homeCountry,
+                            onCountrySelected = streamViewModel::onLibraryCountrySelected,
+                            onCountryFilterQueryChanged = streamViewModel::onLibraryCountrySearchChanged,
+                            onMediaFilterChanged = streamViewModel::onLibraryMediaFilterChanged,
+                            onOpenHomeRegionPicker = { showHomeRegionDialog = true },
+                            onTitleClick = openTitle,
+                            onRetry = streamViewModel::retryCountryLibrary
+                        )
+                    }
+
+                    composable(ROUTE_WATCHLIST) {
+                        if (currentUser == null || watchlistViewModel == null) {
+                            WatchlistAuthScreen(
+                                onAuthSuccess = { }
+                            )
+                        } else {
+                            WatchlistScreen(
+                                uiState = watchlistState,
+                                selectedFilter = watchlistFilter,
+                                isCheckingAlerts = isCheckingAlerts,
+                                checkProgressText = checkProgressText,
+                                homeCountryCode = homeCountry.code,
+                                watchlistRatings = watchlistRatings,
+                                recommendationsState = recommendationsState,
+                                savedTitleIds = savedTitleIds,
+                                userDisplayLabel = currentUser.displayName
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: currentUser.email
+                                    ?: "Google Account",
+                                onFilterSelected = watchlistViewModel::setFilter,
+                                onCheckAlertsNow = watchlistViewModel::checkAllWatchlistAlertsNow,
+                                onEnsureRecommendations = {
+                                    watchlistViewModel.ensureRecommendationsLoaded(homeCountry.code)
+                                },
+                                onRefreshRecommendations = {
+                                    watchlistViewModel.refreshRecommendations(homeCountry.code)
+                                },
+                                onTitleClick = { item ->
+                                    watchlistViewModel.dismissNewAlert(item)
+                                    val cachedRt = watchlistRatings[item.titleId.ifBlank { item.id }]
+                                    val baseTitle = item.toStreamingTitle()
+                                    openTitle(
+                                        if (cachedRt != null) baseTitle.withRottenTomatoes(cachedRt) else baseTitle
+                                    )
+                                },
+                                onRecommendationClick = openTitle,
+                                onSaveRecommendation = { recTitle ->
+                                    watchlistViewModel.toggleWatchlist(
+                                        title = recTitle,
+                                        currentAvailableCodes = emptyList(),
+                                        hasScanned = false
+                                    )
+                                },
+                                onToggleAlert = watchlistViewModel::toggleAlert,
+                                onToggleWatched = watchlistViewModel::toggleWatched,
+                                onRemoveItem = watchlistViewModel::removeItem,
+                                onSignOutClick = onSignOut
+                            )
+                        }
+                    }
+
+                    composable(ROUTE_DETAIL) {
+                        val activeTitleId = detailState.title?.id
+                        val savedItem: WatchlistItem? = remember(watchlistState, activeTitleId) {
+                            if (activeTitleId == null) return@remember null
+                            val items = (watchlistState as? WatchlistUiState.Success)?.items.orEmpty()
+                            val sanitized = WatchlistItem.sanitizeDocId(activeTitleId)
+                            items.firstOrNull { it.id == sanitized || it.titleId == activeTitleId }
+                        }
+
+                        TitleDetailScreen(
+                            state = detailState,
+                            homeCountry = homeCountry,
+                            isInWatchlist = savedItem != null,
+                            isAlertEnabled = savedItem?.alertEnabled == true,
+                            onToggleWatchlist = { title, availableCodes, hasScanned ->
+                                if (watchlistViewModel == null) {
+                                    navigateToTab(ROUTE_WATCHLIST)
+                                } else {
+                                    watchlistViewModel.toggleWatchlist(
+                                        title = title,
+                                        currentAvailableCodes = availableCodes,
+                                        hasScanned = hasScanned
+                                    )
+                                }
+                            },
+                            onToggleAlert = {
+                                if (savedItem != null && watchlistViewModel != null) {
+                                    watchlistViewModel.toggleAlert(savedItem)
+                                }
+                            },
+                            onSyncLoadedAvailability = { titleId, availableCodes ->
+                                watchlistViewModel?.syncScannedAvailability(titleId, availableCodes)
+                            },
+                            onBackClick = { navController.popBackStack() },
+                            onRegionSelected = streamViewModel::onDetailRegionSelected,
+                            onCountrySearchChanged = streamViewModel::onDetailCountrySearchChanged,
+                            onToggleUnavailable = streamViewModel::toggleUnavailableSection,
+                            onRetryScan = streamViewModel::retryAvailabilityScan
+                        )
+                    }
+                    }
+                }
+
+                if (showChrome && !useNavigationRail) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        ComposeColor.Transparent,
+                                        ComposeColor.Black.copy(alpha = 0.88f)
+                                    )
+                                )
+                            ),
+                        contentAlignment = Alignment.BottomCenter
+                    ) {
+                        FloatingOledNavBar(
+                            currentRoute = currentRoute,
+                            unreadAlertCount = unreadAlertCount,
+                            onNavigate = navigateToTab
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showHomeRegionDialog) {
+        HomeRegionPickerDialog(
+            currentHome = homeCountry,
+            onSelect = { selected ->
+                streamViewModel.setHomeCountry(selected)
+            },
+            onDismiss = { showHomeRegionDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun FloatingOledNavBar(
+    currentRoute: String,
+    unreadAlertCount: Int,
+    onNavigate: (String) -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 12.dp)
+            .widthIn(max = 420.dp)
+            .fillMaxWidth(),
+        shape = RoundedCornerShape(30.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+        border = luxuryHairlineBorder(highlighted = true),
+        shadowElevation = 16.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FloatingNavTabItem(
+                label = stringResource(R.string.nav_search),
+                selected = currentRoute == ROUTE_SEARCH,
+                selectedIcon = Icons.Rounded.Search,
+                unselectedIcon = Icons.Outlined.Search,
+                badgeCount = 0,
+                testTagName = "nav_tab_search",
+                onClick = { onNavigate(ROUTE_SEARCH) },
+                modifier = Modifier.weight(1f)
+            )
+            FloatingNavTabItem(
+                label = stringResource(R.string.nav_libraries),
+                selected = currentRoute == ROUTE_LIBRARIES,
+                selectedIcon = Icons.Rounded.Public,
+                unselectedIcon = Icons.Outlined.Public,
+                badgeCount = 0,
+                testTagName = "nav_tab_libraries",
+                onClick = { onNavigate(ROUTE_LIBRARIES) },
+                modifier = Modifier.weight(1f)
+            )
+            FloatingNavTabItem(
+                label = stringResource(R.string.nav_watchlist),
+                selected = currentRoute == ROUTE_WATCHLIST,
+                selectedIcon = Icons.Rounded.Bookmark,
+                unselectedIcon = Icons.Outlined.BookmarkBorder,
+                badgeCount = unreadAlertCount,
+                testTagName = "nav_tab_watchlist",
+                onClick = { onNavigate(ROUTE_WATCHLIST) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun FloatingNavTabItem(
+    label: String,
+    selected: Boolean,
+    selectedIcon: ImageVector,
+    unselectedIcon: ImageVector,
+    badgeCount: Int,
+    testTagName: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val pillShape = RoundedCornerShape(24.dp)
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.onPrimary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "nav_content_color"
+    )
+    val containerColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f)
+        } else {
+            ComposeColor.Transparent
+        },
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "nav_container_color"
+    )
+
+    Surface(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .sPenHoverGlow(shape = pillShape)
+            .clip(pillShape)
+            .clickable(onClick = onClick)
+            .testTag(testTagName),
+        shape = pillShape,
+        color = containerColor,
+        border = if (selected) {
+            BorderStroke(
+                width = 0.85.dp,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+            )
+        } else {
+            null
+        }
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            BadgedBox(
+                badge = {
+                    if (badgeCount > 0) {
+                        Badge(
+                            containerColor = MaterialTheme.colorScheme.secondary,
+                            contentColor = MaterialTheme.colorScheme.onSecondary
+                        ) {
+                            Text(text = badgeCount.toString())
+                        }
+                    }
+                }
+            ) {
+                Icon(
+                    imageVector = if (selected) selectedIcon else unselectedIcon,
+                    contentDescription = label,
+                    tint = if (selected) MaterialTheme.colorScheme.secondary else contentColor,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (selected) MaterialTheme.colorScheme.onSurface else contentColor,
+                maxLines = 1
+            )
+        }
+    }
+}

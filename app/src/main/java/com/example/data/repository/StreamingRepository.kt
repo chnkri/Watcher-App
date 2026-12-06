@@ -1,0 +1,160 @@
+package com.example.data.repository
+
+import android.util.Log
+import com.example.data.model.CountryAvailability
+import com.example.data.model.GlobalAvailabilityReport
+import com.example.data.model.MediaFilter
+import com.example.data.model.NetflixCountryCatalog
+import com.example.data.model.RottenTomatoesRating
+import com.example.data.model.StreamingTitle
+import com.example.data.remote.JustWatchClient
+import com.example.data.remote.RottenTomatoesClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import java.util.concurrent.ConcurrentHashMap
+
+private const val TAG = "StreamingRepository"
+
+class StreamingRepository(
+    private val client: JustWatchClient = JustWatchClient(),
+    private val rottenTomatoesClient: RottenTomatoesClient = sharedRottenTomatoesClient
+) {
+    private val availabilityCache = ConcurrentHashMap<String, GlobalAvailabilityReport>()
+
+    suspend fun searchTitles(
+        query: String,
+        countryCode: String,
+        filter: MediaFilter
+    ): List<StreamingTitle> {
+        return client.searchTitles(
+            query = query,
+            countryCode = countryCode,
+            filter = filter
+        ).map { applyCachedRottenTomatoes(it) }
+    }
+
+    suspend fun getNetflixLibrary(
+        countryCode: String,
+        filter: MediaFilter
+    ): List<StreamingTitle> {
+        return client.getNetflixLibraryTitles(
+            countryCode = countryCode,
+            filter = filter
+        ).map { applyCachedRottenTomatoes(it) }
+    }
+
+    fun applyCachedRottenTomatoes(title: StreamingTitle): StreamingTitle {
+        val cached = rottenTomatoesClient.getCachedRating(
+            title = title.title,
+            releaseYear = title.releaseYear,
+            mediaType = title.mediaType
+        ) ?: return title
+        return title.withRottenTomatoes(cached)
+    }
+
+    suspend fun fetchRottenTomatoesRating(
+        title: StreamingTitle,
+        includeDeepScorecard: Boolean = false
+    ): RottenTomatoesRating? {
+        return rottenTomatoesClient.fetchRating(
+            title = title.title,
+            releaseYear = title.releaseYear,
+            mediaType = title.mediaType,
+            includeDeepScorecard = includeDeepScorecard
+        )
+    }
+
+    fun scanGlobalNetflixAvailability(
+        title: StreamingTitle,
+        forceRefresh: Boolean = false
+    ): Flow<GlobalAvailabilityReport> = flow {
+        if (!forceRefresh) {
+            availabilityCache[title.id]?.let { cached ->
+                emit(cached)
+                return@flow
+            }
+        }
+
+        val allCountries = NetflixCountryCatalog.allCountries
+        val batches = allCountries.chunked(12)
+        val accumulated = mutableListOf<CountryAvailability>()
+
+        emit(
+            GlobalAvailabilityReport(
+                titleId = title.id,
+                countries = emptyList(),
+                totalScanned = 0,
+                totalTarget = allCountries.size,
+                isComplete = false
+            )
+        )
+
+        var failureCount = 0
+        var lastError: Throwable? = null
+
+        coroutineScope {
+            val deferredBatches = batches.map { batch ->
+                async {
+                    try {
+                        batch to Result.success(
+                            client.checkNetflixBatch(
+                                nodeId = title.id,
+                                countries = batch,
+                                fallbackPath = title.justWatchPath
+                            )
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "Batch availability check failed for ${batch.map { it.code }}", e)
+                        batch to Result.failure(e)
+                    }
+                }
+            }
+
+            for (deferred in deferredBatches) {
+                val (_, result) = deferred.await()
+                result.onSuccess { batchResults ->
+                    accumulated.addAll(batchResults)
+                    emit(
+                        GlobalAvailabilityReport(
+                            titleId = title.id,
+                            countries = accumulated.toList(),
+                            totalScanned = accumulated.size,
+                            totalTarget = allCountries.size,
+                            isComplete = false
+                        )
+                    )
+                }.onFailure { err ->
+                    failureCount++
+                    lastError = err
+                }
+            }
+        }
+
+        if (accumulated.isEmpty() && lastError != null) {
+            throw lastError!!
+        }
+
+        val finalReport = GlobalAvailabilityReport(
+            titleId = title.id,
+            countries = accumulated.toList(),
+            totalScanned = accumulated.size,
+            totalTarget = allCountries.size,
+            isComplete = true
+        )
+
+        if (failureCount == 0) {
+            availabilityCache[title.id] = finalReport
+        }
+
+        emit(finalReport)
+    }
+
+    companion object {
+        val sharedRottenTomatoesClient: RottenTomatoesClient = RottenTomatoesClient()
+    }
+}

@@ -1,0 +1,99 @@
+{
+  "entities": {
+    "WatchlistItem": {
+      "title": "WatchlistItem",
+      "description": "A movie or TV series saved to a user's Netflix availability watchlist, tracking alert settings and known available Netflix country libraries.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID matching request.auth.uid."
+        },
+        "titleId": {
+          "type": "string",
+          "description": "Catalog identifier for the movie or TV series."
+        },
+        "title": {
+          "type": "string",
+          "description": "Display title of the movie or TV series."
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["MOVIE", "SERIES"],
+          "description": "Whether the saved title is a MOVIE or SERIES."
+        },
+        "releaseYear": {
+          "type": "integer",
+          "description": "Optional release year of the title."
+        },
+        "posterUrl": {
+          "type": "string",
+          "description": "Optional poster artwork URL."
+        },
+        "shortDescription": {
+          "type": "string",
+          "description": "Optional short synopsis of the title."
+        },
+        "imdbScore": {
+          "type": "number",
+          "description": "Optional IMDb score (0.0 to 10.0)."
+        },
+        "justWatchPath": {
+          "type": "string",
+          "description": "Optional catalog deep link path."
+        },
+        "alertEnabled": {
+          "type": "boolean",
+          "description": "Whether availability alerts are enabled for this title."
+        },
+        "watched": {
+          "type": "boolean",
+          "description": "Whether the user has already watched this title."
+        },
+        "availableCountryCodes": {
+          "type": "array",
+          "description": "ISO 3166-1 alpha-2 country codes where this title is currently available on Netflix."
+        },
+        "newlyAvailableCountryCodes": {
+          "type": "array",
+          "description": "Newly discovered country codes since the last acknowledged alert."
+        },
+        "lastCheckedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the most recent global Netflix availability check (submitted via FieldValue.serverTimestamp())."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp (submitted via FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update (submitted via FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "titleId",
+        "title",
+        "mediaType",
+        "alertEnabled",
+        "watched",
+        "availableCountryCodes",
+        "newlyAvailableCountryCodes",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/watchlist/{itemId}": {
+      "schema": {
+        "$ref": "#/entities/WatchlistItem"
+      },
+      "description": "User-scoped watchlist items tracking desired movies and TV series and their global Netflix availability alert state."
+    }
+  }
+}
