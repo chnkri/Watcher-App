@@ -90,6 +90,8 @@ import com.example.data.firebase.signOutUser
 import com.example.data.model.RottenTomatoesRating
 import com.example.data.model.StreamingTitle
 import com.example.data.model.WatchlistItem
+import com.example.data.repository.CloudWatchlistDataSource
+import com.example.data.repository.LocalWatchlistRepository
 import com.example.data.repository.StreamingRepository
 import com.example.data.repository.WatchlistRepository
 import com.example.ui.components.HomeRegionPickerDialog
@@ -168,49 +170,54 @@ fun StreamAtlasApp(
     }
 
     val user = currentUser
-    if (user == null) {
-        StreamAtlasShell(
-            streamViewModel = streamViewModel,
-            currentUser = null,
-            watchlistViewModel = null,
-            openWatchlistInitially = openWatchlistInitially,
-            onSignOut = {}
-        )
-    } else {
-        key(user.uid) {
-            val watchlistViewModel: WatchlistViewModel = viewModel(
-                key = user.uid,
-                factory = viewModelFactory {
-                    initializer {
-                        val app = checkNotNull(this[APPLICATION_KEY]) {
-                            "APPLICATION_KEY missing from CreationExtras"
-                        }
+    val watchlistScopeKey = if (user != null) "cloud_${user.uid}" else "local_device_watchlist"
+
+    key(watchlistScopeKey) {
+        val watchlistViewModel: WatchlistViewModel = viewModel(
+            key = watchlistScopeKey,
+            factory = viewModelFactory {
+                initializer {
+                    val app = checkNotNull(this[APPLICATION_KEY]) {
+                        "APPLICATION_KEY missing from CreationExtras"
+                    }
+                    val localRepo = LocalWatchlistRepository(app.applicationContext)
+                    if (user != null) {
                         val databaseId = app.getString(R.string.firestore_database_id)
                         val db = FirebaseFirestore.getInstance(databaseId)
                         WatchlistViewModel(
-                            watchlistRepository = WatchlistRepository(db),
+                            watchlistDataSource = CloudWatchlistDataSource(
+                                repository = WatchlistRepository(db),
+                                userId = user.uid
+                            ),
                             streamingRepository = StreamingRepository(),
-                            currentUserId = user.uid,
+                            appContext = app.applicationContext,
+                            localMigrationSource = localRepo
+                        )
+                    } else {
+                        WatchlistViewModel(
+                            watchlistDataSource = localRepo,
+                            streamingRepository = StreamingRepository(),
                             appContext = app.applicationContext
                         )
                     }
                 }
-            )
+            }
+        )
 
-            StreamAtlasShell(
-                streamViewModel = streamViewModel,
-                currentUser = user,
-                watchlistViewModel = watchlistViewModel,
-                openWatchlistInitially = openWatchlistInitially,
-                onSignOut = {
-                    WatchlistAlertScheduler.cancelPeriodicChecks(context)
-                    signOutUser(
-                        credentialManager = credentialManager,
-                        scope = scope
-                    )
-                }
-            )
-        }
+        StreamAtlasShell(
+            streamViewModel = streamViewModel,
+            currentUser = user,
+            isFirebaseReady = isFirebaseReady,
+            watchlistViewModel = watchlistViewModel,
+            openWatchlistInitially = openWatchlistInitially,
+            onSignOut = {
+                streamViewModel.setUseLocalWatchlist(true)
+                signOutUser(
+                    credentialManager = credentialManager,
+                    scope = scope
+                )
+            }
+        )
     }
 }
 
@@ -218,7 +225,8 @@ fun StreamAtlasApp(
 private fun StreamAtlasShell(
     streamViewModel: StreamAtlasViewModel,
     currentUser: FirebaseUser?,
-    watchlistViewModel: WatchlistViewModel?,
+    isFirebaseReady: Boolean,
+    watchlistViewModel: WatchlistViewModel,
     openWatchlistInitially: Boolean,
     onSignOut: () -> Unit
 ) {
@@ -231,35 +239,15 @@ private fun StreamAtlasShell(
     val detailState by streamViewModel.detailState.collectAsStateWithLifecycle()
     val homeCountry by streamViewModel.homeCountry.collectAsStateWithLifecycle()
     val recentSearches by streamViewModel.recentSearches.collectAsStateWithLifecycle()
+    val useLocalWatchlist by streamViewModel.useLocalWatchlist.collectAsStateWithLifecycle()
 
-    val watchlistState: WatchlistUiState = watchlistViewModel
-        ?.watchlistState
-        ?.collectAsStateWithLifecycle()
-        ?.value ?: WatchlistUiState.Success(emptyList())
-    val watchlistFilter: WatchlistFilter = watchlistViewModel
-        ?.selectedFilter
-        ?.collectAsStateWithLifecycle()
-        ?.value ?: WatchlistFilter.ALL
-    val isCheckingAlerts: Boolean = watchlistViewModel
-        ?.isCheckingAlerts
-        ?.collectAsStateWithLifecycle()
-        ?.value ?: false
-    val checkProgressText: String? = watchlistViewModel
-        ?.checkProgressText
-        ?.collectAsStateWithLifecycle()
-        ?.value
-    val feedbackMessage: String? = watchlistViewModel
-        ?.feedbackMessage
-        ?.collectAsStateWithLifecycle()
-        ?.value
-    val watchlistRatings: Map<String, RottenTomatoesRating> = watchlistViewModel
-        ?.watchlistRatings
-        ?.collectAsStateWithLifecycle()
-        ?.value ?: emptyMap()
-    val recommendationsState: RecommendationsUiState = watchlistViewModel
-        ?.recommendationsState
-        ?.collectAsStateWithLifecycle()
-        ?.value ?: RecommendationsUiState.Idle
+    val watchlistState by watchlistViewModel.watchlistState.collectAsStateWithLifecycle()
+    val watchlistFilter by watchlistViewModel.selectedFilter.collectAsStateWithLifecycle()
+    val isCheckingAlerts by watchlistViewModel.isCheckingAlerts.collectAsStateWithLifecycle()
+    val checkProgressText by watchlistViewModel.checkProgressText.collectAsStateWithLifecycle()
+    val feedbackMessage by watchlistViewModel.feedbackMessage.collectAsStateWithLifecycle()
+    val watchlistRatings by watchlistViewModel.watchlistRatings.collectAsStateWithLifecycle()
+    val recommendationsState by watchlistViewModel.recommendationsState.collectAsStateWithLifecycle()
 
     val savedTitleIds: Set<String> = remember(watchlistState) {
         val items = (watchlistState as? WatchlistUiState.Success)?.items.orEmpty()
@@ -274,8 +262,8 @@ private fun StreamAtlasShell(
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(feedbackMessage) {
         if (feedbackMessage != null) {
-            snackbarHostState.showSnackbar(feedbackMessage)
-            watchlistViewModel?.consumeFeedbackMessage()
+            snackbarHostState.showSnackbar(feedbackMessage.orEmpty())
+            watchlistViewModel.consumeFeedbackMessage()
         }
     }
 
@@ -472,6 +460,7 @@ private fun StreamAtlasShell(
                             onCountrySelected = streamViewModel::onLibraryCountrySelected,
                             onCountryFilterQueryChanged = streamViewModel::onLibraryCountrySearchChanged,
                             onMediaFilterChanged = streamViewModel::onLibraryMediaFilterChanged,
+                            onServiceFilterChanged = streamViewModel::onLibraryServiceFilterChanged,
                             onOpenHomeRegionPicker = { showHomeRegionDialog = true },
                             onTitleClick = openTitle,
                             onRetry = streamViewModel::retryCountryLibrary
@@ -479,13 +468,24 @@ private fun StreamAtlasShell(
                     }
 
                     composable(ROUTE_WATCHLIST) {
-                        if (currentUser == null || watchlistViewModel == null) {
+                        val showSetupChoice = currentUser == null &&
+                            !useLocalWatchlist &&
+                            watchlistState is WatchlistUiState.Success &&
+                            savedTitleIds.isEmpty()
+
+                        if (showSetupChoice) {
                             WatchlistAuthScreen(
-                                onAuthSuccess = { }
+                                onUseOnThisPhone = {
+                                    streamViewModel.setUseLocalWatchlist(true)
+                                },
+                                onAuthSuccess = { },
+                                isGoogleSignInAvailable = isFirebaseReady
                             )
                         } else {
                             WatchlistScreen(
                                 uiState = watchlistState,
+                                storageMode = watchlistViewModel.storageMode,
+                                isGoogleSignInAvailable = isFirebaseReady,
                                 selectedFilter = watchlistFilter,
                                 isCheckingAlerts = isCheckingAlerts,
                                 checkProgressText = checkProgressText,
@@ -493,10 +493,9 @@ private fun StreamAtlasShell(
                                 watchlistRatings = watchlistRatings,
                                 recommendationsState = recommendationsState,
                                 savedTitleIds = savedTitleIds,
-                                userDisplayLabel = currentUser.displayName
+                                userDisplayLabel = currentUser?.displayName
                                     ?.takeIf { it.isNotBlank() }
-                                    ?: currentUser.email
-                                    ?: "Google Account",
+                                    ?: currentUser?.email,
                                 onFilterSelected = watchlistViewModel::setFilter,
                                 onCheckAlertsNow = watchlistViewModel::checkAllWatchlistAlertsNow,
                                 onEnsureRecommendations = {
@@ -515,6 +514,9 @@ private fun StreamAtlasShell(
                                 },
                                 onRecommendationClick = openTitle,
                                 onSaveRecommendation = { recTitle ->
+                                    if (currentUser == null) {
+                                        streamViewModel.setUseLocalWatchlist(true)
+                                    }
                                     watchlistViewModel.toggleWatchlist(
                                         title = recTitle,
                                         currentAvailableCodes = emptyList(),
@@ -544,25 +546,25 @@ private fun StreamAtlasShell(
                             isInWatchlist = savedItem != null,
                             isAlertEnabled = savedItem?.alertEnabled == true,
                             onToggleWatchlist = { title, availableCodes, hasScanned ->
-                                if (watchlistViewModel == null) {
-                                    navigateToTab(ROUTE_WATCHLIST)
-                                } else {
-                                    watchlistViewModel.toggleWatchlist(
-                                        title = title,
-                                        currentAvailableCodes = availableCodes,
-                                        hasScanned = hasScanned
-                                    )
+                                if (currentUser == null) {
+                                    streamViewModel.setUseLocalWatchlist(true)
                                 }
+                                watchlistViewModel.toggleWatchlist(
+                                    title = title,
+                                    currentAvailableCodes = availableCodes,
+                                    hasScanned = hasScanned
+                                )
                             },
                             onToggleAlert = {
-                                if (savedItem != null && watchlistViewModel != null) {
+                                if (savedItem != null) {
                                     watchlistViewModel.toggleAlert(savedItem)
                                 }
                             },
                             onSyncLoadedAvailability = { titleId, availableCodes ->
-                                watchlistViewModel?.syncScannedAvailability(titleId, availableCodes)
+                                watchlistViewModel.syncScannedAvailability(titleId, availableCodes)
                             },
                             onBackClick = { navController.popBackStack() },
+                            onProviderSelected = streamViewModel::onDetailProviderSelected,
                             onRegionSelected = streamViewModel::onDetailRegionSelected,
                             onCountrySearchChanged = streamViewModel::onDetailCountrySearchChanged,
                             onToggleUnavailable = streamViewModel::toggleUnavailableSection,

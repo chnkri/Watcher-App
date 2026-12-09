@@ -35,9 +35,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
@@ -85,6 +88,7 @@ import com.example.data.model.NetflixCountryCatalog
 import com.example.data.model.RottenTomatoesRating
 import com.example.data.model.StreamingTitle
 import com.example.data.model.WatchlistItem
+import com.example.data.repository.WatchlistStorageMode
 import com.example.ui.components.ErrorStateCard
 import com.example.ui.components.ImdbRatingPill
 import com.example.ui.components.MediaTypeBadge
@@ -100,7 +104,9 @@ import com.example.ui.viewmodel.WatchlistUiState
 
 @Composable
 fun WatchlistAuthScreen(
+    onUseOnThisPhone: () -> Unit,
     onAuthSuccess: () -> Unit,
+    isGoogleSignInAvailable: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -215,50 +221,95 @@ fun WatchlistAuthScreen(
                         Spacer(modifier = Modifier.height(4.dp))
 
                         Button(
-                            onClick = {
-                                isSigningIn = true
-                                authError = null
-                                onGoogleSignInClicked(
-                                    context = context,
-                                    credentialManager = credentialManager,
-                                    scope = scope,
-                                    onAuthSuccess = {
-                                        isSigningIn = false
-                                        onAuthSuccess()
-                                    },
-                                    onAuthError = { msg ->
-                                        isSigningIn = false
-                                        authError = msg
-                                    },
-                                    onAuthCancelled = {
-                                        isSigningIn = false
-                                    }
-                                )
-                            },
+                            onClick = onUseOnThisPhone,
                             enabled = !isSigningIn,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(52.dp)
-                                .testTag("google_sign_in_button"),
+                                .testTag("local_watchlist_button"),
                             shape = MaterialTheme.shapes.medium,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary
                             )
                         ) {
-                            if (isSigningIn) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(22.dp),
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                    strokeWidth = 2.dp
+                            Icon(
+                                imageVector = Icons.Rounded.PhoneAndroid,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.watchlist_use_on_phone),
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                        }
+
+                        if (isGoogleSignInAvailable) {
+                            OutlinedButton(
+                                onClick = {
+                                    isSigningIn = true
+                                    authError = null
+                                    onGoogleSignInClicked(
+                                        context = context,
+                                        credentialManager = credentialManager,
+                                        scope = scope,
+                                        onAuthSuccess = {
+                                            isSigningIn = false
+                                            onAuthSuccess()
+                                        },
+                                        onAuthError = { msg ->
+                                            isSigningIn = false
+                                            authError = msg
+                                        },
+                                        onAuthCancelled = {
+                                            isSigningIn = false
+                                        }
+                                    )
+                                },
+                                enabled = !isSigningIn,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .testTag("google_sign_in_button"),
+                                shape = MaterialTheme.shapes.medium,
+                                border = BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)
+                                ),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    contentColor = MaterialTheme.colorScheme.onSurface
                                 )
-                            } else {
-                                Text(
-                                    text = stringResource(R.string.auth_sign_in_google),
-                                    style = MaterialTheme.typography.titleSmall
-                                )
+                            ) {
+                                if (isSigningIn) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        color = MaterialTheme.colorScheme.secondary,
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CloudSync,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = stringResource(R.string.auth_sign_in_google),
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                }
                             }
                         }
+
+                        Text(
+                            text = stringResource(R.string.watchlist_setup_footer),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
                     }
                 }
             }
@@ -269,6 +320,8 @@ fun WatchlistAuthScreen(
 @Composable
 fun WatchlistScreen(
     uiState: WatchlistUiState,
+    storageMode: WatchlistStorageMode,
+    isGoogleSignInAvailable: Boolean,
     selectedFilter: WatchlistFilter,
     isCheckingAlerts: Boolean,
     checkProgressText: String?,
@@ -276,7 +329,7 @@ fun WatchlistScreen(
     watchlistRatings: Map<String, RottenTomatoesRating>,
     recommendationsState: RecommendationsUiState,
     savedTitleIds: Set<String>,
-    userDisplayLabel: String,
+    userDisplayLabel: String?,
     onFilterSelected: (WatchlistFilter) -> Unit,
     onCheckAlertsNow: () -> Unit,
     onEnsureRecommendations: () -> Unit,
@@ -291,6 +344,11 @@ fun WatchlistScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    var isSyncingGoogle by remember { mutableStateOf(false) }
+    var googleSyncError by remember { mutableStateOf<String?>(null) }
+
     var hasNotificationPermission by remember {
         mutableStateOf(NetflixAlertNotifier.hasNotificationPermission(context))
     }
@@ -332,8 +390,9 @@ fun WatchlistScreen(
             contentPadding = PaddingValues(bottom = 112.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Header + Account bar
+            // Header + Storage Mode / Account bar
             item(key = "watchlist_header") {
+                val isCloudSynced = storageMode == WatchlistStorageMode.GOOGLE_CLOUD
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -342,12 +401,33 @@ fun WatchlistScreen(
                         .padding(start = 16.dp, end = 16.dp, top = 22.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = "CLOUD SYNCED ALERTS",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.secondary,
-                        letterSpacing = 1.8.sp
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isCloudSynced) {
+                                Icons.Rounded.CloudDone
+                            } else {
+                                Icons.Rounded.PhoneAndroid
+                            },
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = stringResource(
+                                if (isCloudSynced) {
+                                    R.string.watchlist_mode_cloud_eyebrow
+                                } else {
+                                    R.string.watchlist_mode_local_eyebrow
+                                }
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                            letterSpacing = 1.8.sp
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -360,7 +440,11 @@ fun WatchlistScreen(
                                 color = MaterialTheme.colorScheme.onBackground
                             )
                             Text(
-                                text = stringResource(R.string.auth_signed_in_as, userDisplayLabel),
+                                text = if (isCloudSynced && !userDisplayLabel.isNullOrBlank()) {
+                                    stringResource(R.string.auth_signed_in_as, userDisplayLabel)
+                                } else {
+                                    stringResource(R.string.watchlist_local_subtitle_label)
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -368,16 +452,88 @@ fun WatchlistScreen(
                             )
                         }
 
-                        IconButton(
-                            onClick = onSignOutClick,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("watchlist_sign_out_button")
+                        if (isCloudSynced) {
+                            IconButton(
+                                onClick = onSignOutClick,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("watchlist_sign_out_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Logout,
+                                    contentDescription = stringResource(R.string.auth_sign_out_cd),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else if (isGoogleSignInAvailable) {
+                            FilledTonalButton(
+                                onClick = {
+                                    isSyncingGoogle = true
+                                    googleSyncError = null
+                                    onGoogleSignInClicked(
+                                        context = context,
+                                        credentialManager = credentialManager,
+                                        scope = scope,
+                                        onAuthSuccess = {
+                                            isSyncingGoogle = false
+                                        },
+                                        onAuthError = { msg ->
+                                            isSyncingGoogle = false
+                                            googleSyncError = msg
+                                        },
+                                        onAuthCancelled = {
+                                            isSyncingGoogle = false
+                                        }
+                                    )
+                                },
+                                enabled = !isSyncingGoogle,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("watchlist_connect_google_button"),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    contentColor = MaterialTheme.colorScheme.onSurface
+                                ),
+                                border = BorderStroke(
+                                    0.85.dp,
+                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                if (isSyncingGoogle) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        color = MaterialTheme.colorScheme.secondary,
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CloudSync,
+                                        contentDescription = stringResource(R.string.watchlist_connect_google_cd),
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.watchlist_connect_google_cta),
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (googleSyncError != null && !isCloudSynced) {
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.errorContainer
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Logout,
-                                contentDescription = stringResource(R.string.auth_sign_out_cd),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            Text(
+                                text = googleSyncError.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                             )
                         }
                     }

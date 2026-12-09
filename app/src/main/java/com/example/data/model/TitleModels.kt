@@ -37,11 +37,39 @@ enum class VideoQuality(val label: String, val rank: Int) {
     }
 }
 
-enum class NetflixTier {
-    STANDARD,
-    WITH_ADS,
-    KIDS
+enum class OfferAccessType(val label: String, val priority: Int) {
+    SUBSCRIPTION("Included", 2),
+    FREE_WITH_ADS("Free / Ads", 1)
 }
+
+enum class LibraryServiceFilter(val label: String, val packageCodes: List<String>) {
+    ALL("All Apps", emptyList()),
+    NETFLIX("Netflix", listOf("nfx")),
+    PRIME_VIDEO("Prime Video", listOf("amp", "prv")),
+    DISNEY_PLUS("Disney+", listOf("dnp", "hsx")),
+    APPLE_TV("Apple TV+", listOf("atp")),
+    MAX("Max", listOf("mxx", "hbm")),
+    HULU("Hulu", listOf("hlu")),
+    PARAMOUNT("Paramount+", listOf("pmp")),
+    CRUNCHYROLL("Crunchyroll", listOf("cru"))
+}
+
+data class StreamingServiceOffer(
+    val providerKey: String,
+    val providerName: String,
+    val providerShortName: String,
+    val iconUrl: String? = null,
+    val accessType: OfferAccessType = OfferAccessType.SUBSCRIPTION,
+    val bestQuality: VideoQuality = VideoQuality.HD,
+    val watchUrl: String? = null
+)
+
+data class StreamingProviderSummary(
+    val providerKey: String,
+    val providerName: String,
+    val iconUrl: String? = null,
+    val countryCount: Int
+)
 
 data class RottenTomatoesRating(
     val tomatometerPercent: Int?,
@@ -71,7 +99,8 @@ data class StreamingTitle(
     val rottenTomatoesUrl: String? = null,
     val runtimeMinutes: Int?,
     val genres: List<String>,
-    val justWatchPath: String?
+    val justWatchPath: String?,
+    val homeStreamingOffers: List<StreamingServiceOffer> = emptyList()
 ) {
     fun withRottenTomatoes(rating: RottenTomatoesRating): StreamingTitle = copy(
         rottenTomatoesScore = rating.tomatometerPercent ?: rottenTomatoesScore,
@@ -90,10 +119,21 @@ data class RecommendedTitle(
 data class CountryAvailability(
     val country: NetflixCountry,
     val isAvailable: Boolean,
-    val bestQuality: VideoQuality? = null,
-    val tier: NetflixTier? = null,
-    val watchUrl: String? = null
-)
+    val offers: List<StreamingServiceOffer> = emptyList(),
+    val bestQuality: VideoQuality? = offers.maxByOrNull { it.bestQuality.rank }?.bestQuality,
+    val watchUrl: String? = offers.firstOrNull { !it.watchUrl.isNullOrBlank() }?.watchUrl
+) {
+    fun filteredByProvider(providerKey: String?): CountryAvailability {
+        if (providerKey == null) return this
+        val matching = offers.filter { it.providerKey == providerKey }
+        return copy(
+            isAvailable = matching.isNotEmpty(),
+            offers = matching,
+            bestQuality = matching.maxByOrNull { it.bestQuality.rank }?.bestQuality,
+            watchUrl = matching.firstOrNull { !it.watchUrl.isNullOrBlank() }?.watchUrl
+        )
+    }
+}
 
 data class GlobalAvailabilityReport(
     val titleId: String,
@@ -108,6 +148,56 @@ data class GlobalAvailabilityReport(
     val unavailableCountries: List<CountryAvailability>
         get() = countries.filter { !it.isAvailable }
 
-    fun countByRegion(region: WorldRegion): Int =
-        availableCountries.count { it.country.region == region }
+    val allProviders: List<StreamingProviderSummary>
+        get() {
+            val counts = linkedMapOf<String, Int>()
+            val names = hashMapOf<String, String>()
+            val icons = hashMapOf<String, String?>()
+
+            availableCountries.forEach { countryAvail ->
+                val seenInCountry = hashSetOf<String>()
+                countryAvail.offers.forEach { offer ->
+                    if (seenInCountry.add(offer.providerKey)) {
+                        counts[offer.providerKey] = (counts[offer.providerKey] ?: 0) + 1
+                        if (!names.containsKey(offer.providerKey)) {
+                            names[offer.providerKey] = offer.providerName
+                        }
+                        if (icons[offer.providerKey].isNullOrBlank() && !offer.iconUrl.isNullOrBlank()) {
+                            icons[offer.providerKey] = offer.iconUrl
+                        }
+                    }
+                }
+            }
+
+            return counts.entries
+                .map { (key, count) ->
+                    StreamingProviderSummary(
+                        providerKey = key,
+                        providerName = names[key] ?: key,
+                        iconUrl = icons[key],
+                        countryCount = count
+                    )
+                }
+                .sortedWith(
+                    compareByDescending<StreamingProviderSummary> { it.countryCount }
+                        .thenBy { it.providerName.lowercase() }
+                )
+        }
+
+    fun availableCountriesForProvider(providerKey: String?): List<CountryAvailability> {
+        if (providerKey == null) return availableCountries
+        return countries
+            .map { it.filteredByProvider(providerKey) }
+            .filter { it.isAvailable }
+    }
+
+    fun unavailableCountriesForProvider(providerKey: String?): List<CountryAvailability> {
+        if (providerKey == null) return unavailableCountries
+        return countries
+            .map { it.filteredByProvider(providerKey) }
+            .filter { !it.isAvailable }
+    }
+
+    fun countByRegion(region: WorldRegion, providerKey: String? = null): Int =
+        availableCountriesForProvider(providerKey).count { it.country.region == region }
 }

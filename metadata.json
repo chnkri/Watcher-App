@@ -1,6 +1,6 @@
 {
   "name": "Watcher",
-  "description": "Search which country library of Netflix has any movie or TV series, compare global availability across 36 regions, and browse country catalogs.",
+  "description": "Search any movie or TV series to discover which streaming apps carry it across 36 countries, view IMDb and Rotten Tomatoes ratings, and get AI recommendations.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

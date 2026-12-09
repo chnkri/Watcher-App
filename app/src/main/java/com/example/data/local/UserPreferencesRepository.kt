@@ -3,6 +3,7 @@ package com.example.data.local
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -19,6 +20,7 @@ class UserPreferencesRepository(private val context: Context) {
     private object Keys {
         val HOME_COUNTRY_CODE = stringPreferencesKey("home_country_code")
         val RECENT_SEARCHES = stringPreferencesKey("recent_searches_delimited")
+        val USE_LOCAL_WATCHLIST = booleanPreferencesKey("use_local_watchlist")
     }
 
     private val defaultCountryCode: String
@@ -35,9 +37,19 @@ class UserPreferencesRepository(private val context: Context) {
             ?: emptyList()
     }
 
+    val useLocalWatchlist: Flow<Boolean> = context.userPreferencesDataStore.data.map { prefs ->
+        prefs[Keys.USE_LOCAL_WATCHLIST] ?: false
+    }
+
     suspend fun setHomeCountryCode(code: String) {
         context.userPreferencesDataStore.edit { prefs ->
             prefs[Keys.HOME_COUNTRY_CODE] = code.uppercase()
+        }
+    }
+
+    suspend fun setUseLocalWatchlist(enabled: Boolean) {
+        context.userPreferencesDataStore.edit { prefs ->
+            prefs[Keys.USE_LOCAL_WATCHLIST] = enabled
         }
     }
 

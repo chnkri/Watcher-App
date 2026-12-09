@@ -91,6 +91,7 @@ import com.example.ui.components.MediaTypeBadge
 import com.example.ui.components.RatingsShowcaseCard
 import com.example.ui.components.RegionalCoverageCard
 import com.example.ui.components.RottenTomatoesPill
+import com.example.ui.components.StreamingAppsFilterBar
 import com.example.ui.components.TitlePosterThumbnail
 import com.example.ui.components.luxuryHairlineBorder
 import com.example.ui.components.sPenHoverGlow
@@ -108,6 +109,7 @@ fun TitleDetailScreen(
     onToggleAlert: () -> Unit,
     onSyncLoadedAvailability: (String, List<String>) -> Unit,
     onBackClick: () -> Unit,
+    onProviderSelected: (String?) -> Unit,
     onRegionSelected: (WorldRegion) -> Unit,
     onCountrySearchChanged: (String) -> Unit,
     onToggleUnavailable: () -> Unit,
@@ -158,13 +160,21 @@ fun TitleDetailScreen(
         }
     }
 
+    val allProviders = remember(activeReport) {
+        activeReport?.allProviders.orEmpty()
+    }
+    val selectedProviderName = remember(allProviders, state.selectedProviderKey) {
+        allProviders.firstOrNull { it.providerKey == state.selectedProviderKey }?.providerName
+    }
+
     val filteredAvailable = remember(
         activeReport,
+        state.selectedProviderKey,
         state.selectedRegion,
         state.countrySearchQuery,
         homeCountry.code
     ) {
-        val list = activeReport?.availableCountries.orEmpty()
+        val list = activeReport?.availableCountriesForProvider(state.selectedProviderKey).orEmpty()
         val regionFiltered = if (state.selectedRegion == WorldRegion.ALL) {
             list
         } else {
@@ -174,24 +184,28 @@ fun TitleDetailScreen(
             regionFiltered
         } else {
             val q = state.countrySearchQuery.trim().lowercase()
-            regionFiltered.filter {
-                it.country.name.lowercase().contains(q) || it.country.code.lowercase().contains(q)
+            regionFiltered.filter { item ->
+                item.country.name.lowercase().contains(q) ||
+                    item.country.code.lowercase().contains(q) ||
+                    item.offers.any { offer -> offer.providerName.lowercase().contains(q) }
             }
         }
         queryFiltered.sortedWith(
             compareByDescending<com.example.data.model.CountryAvailability> {
                 it.country.code == homeCountry.code
-            }.thenByDescending { it.bestQuality?.rank ?: 0 }
+            }.thenByDescending { it.offers.size }
+                .thenByDescending { it.bestQuality?.rank ?: 0 }
                 .thenBy { it.country.name }
         )
     }
 
     val filteredUnavailable = remember(
         activeReport,
+        state.selectedProviderKey,
         state.selectedRegion,
         state.countrySearchQuery
     ) {
-        val list = activeReport?.unavailableCountries.orEmpty()
+        val list = activeReport?.unavailableCountriesForProvider(state.selectedProviderKey).orEmpty()
         val regionFiltered = if (state.selectedRegion == WorldRegion.ALL) {
             list
         } else {
@@ -424,7 +438,7 @@ fun TitleDetailScreen(
                         item(key = "home_status_callout") {
                             HomeRegionStatusBanner(
                                 homeCountry = homeCountry,
-                                isAvailableInHome = homeStatus.isAvailable,
+                                homeOffers = homeStatus.offers,
                                 otherAvailableCount = report.availableCountries.count {
                                     it.country.code != homeCountry.code
                                 },
@@ -437,9 +451,22 @@ fun TitleDetailScreen(
                     item(key = "coverage_summary") {
                         RegionalCoverageCard(
                             report = report,
+                            selectedProviderKey = state.selectedProviderKey,
+                            selectedProviderName = selectedProviderName,
                             modifier = Modifier.padding(horizontal = 16.dp)
                         )
                     }
+                }
+            }
+
+            // Streaming Apps Filter Bar (live & loaded)
+            if (allProviders.isNotEmpty()) {
+                item(key = "streaming_apps_filter") {
+                    StreamingAppsFilterBar(
+                        providers = allProviders,
+                        selectedProviderKey = state.selectedProviderKey,
+                        onSelectProvider = onProviderSelected
+                    )
                 }
             }
 
@@ -500,9 +527,9 @@ fun TitleDetailScreen(
                             items(WorldRegion.entries, key = { it.name }) { region ->
                                 val isSelected = region == state.selectedRegion
                                 val count = if (region == WorldRegion.ALL) {
-                                    activeReport.availableCountries.size
+                                    activeReport.availableCountriesForProvider(state.selectedProviderKey).size
                                 } else {
-                                    activeReport.countByRegion(region)
+                                    activeReport.countByRegion(region, state.selectedProviderKey)
                                 }
                                 FilterChip(
                                     selected = isSelected,
@@ -933,7 +960,7 @@ private fun ScanningProgressCard(
 
             Text(
                 text = if (foundSoFar > 0) {
-                    "Found in $foundSoFar libraries so far…"
+                    "Found in $foundSoFar countries so far…"
                 } else {
                     stringResource(R.string.detail_scanning_subtitle)
                 },
@@ -947,10 +974,17 @@ private fun ScanningProgressCard(
 @Composable
 private fun HomeRegionStatusBanner(
     homeCountry: NetflixCountry,
-    isAvailableInHome: Boolean,
+    homeOffers: List<com.example.data.model.StreamingServiceOffer>,
     otherAvailableCount: Int,
     modifier: Modifier = Modifier
 ) {
+    val isAvailableInHome = homeOffers.isNotEmpty()
+    val appNamesSummary = remember(homeOffers) {
+        val topNames = homeOffers.take(3).joinToString(", ") { it.providerName }
+        val extra = homeOffers.size - 3
+        if (extra > 0) "$topNames +$extra more" else topNames
+    }
+
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
@@ -989,7 +1023,8 @@ private fun HomeRegionStatusBanner(
                 text = if (isAvailableInHome) {
                     stringResource(
                         R.string.detail_your_region_available,
-                        "${homeCountry.flag} ${homeCountry.name}"
+                        "${homeCountry.flag} ${homeCountry.name}",
+                        appNamesSummary
                     )
                 } else {
                     stringResource(

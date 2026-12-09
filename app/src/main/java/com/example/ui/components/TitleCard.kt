@@ -161,6 +161,58 @@ fun TitleListCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+
+                if (title.homeStreamingOffers.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        val shown = title.homeStreamingOffers.take(3)
+                        shown.forEach { offer ->
+                            Surface(
+                                shape = RoundedCornerShape(7.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(
+                                    0.65.dp,
+                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.28f)
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    StreamingAppIcon(
+                                        iconUrl = offer.iconUrl,
+                                        providerName = offer.providerName,
+                                        size = 14.dp
+                                    )
+                                    Text(
+                                        text = offer.providerName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        val extraCount = title.homeStreamingOffers.size - shown.size
+                        if (extraCount > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(7.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
+                            ) {
+                                Text(
+                                    text = "+$extraCount",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -217,6 +269,30 @@ fun TitlePosterGridCard(
                         .padding(9.dp)
                         .align(Alignment.TopStart)
                 )
+
+                if (title.homeStreamingOffers.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        title.homeStreamingOffers.take(2).forEach { offer ->
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color.Black.copy(alpha = 0.78f),
+                                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outline)
+                            ) {
+                                StreamingAppIcon(
+                                    iconUrl = offer.iconUrl,
+                                    providerName = offer.providerName,
+                                    size = 20.dp
+                                )
+                            }
+                        }
+                    }
+                }
 
                 if (title.imdbScore != null || title.rottenTomatoesScore != null) {
                     Row(

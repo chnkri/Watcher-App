@@ -513,7 +513,7 @@ private fun AtlasHeroHeader(
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "GLOBAL NETFLIX ATLAS",
+                    text = "GLOBAL STREAMING ATLAS",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.secondary,
                     letterSpacing = 1.8.sp

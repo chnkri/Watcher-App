@@ -25,6 +25,8 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -44,6 +46,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.model.LibraryServiceFilter
 import com.example.data.model.MediaFilter
 import com.example.data.model.NetflixCountry
 import com.example.data.model.NetflixCountryCatalog
@@ -64,6 +67,7 @@ fun CountriesScreen(
     onCountrySelected: (NetflixCountry) -> Unit,
     onCountryFilterQueryChanged: (String) -> Unit,
     onMediaFilterChanged: (MediaFilter) -> Unit,
+    onServiceFilterChanged: (LibraryServiceFilter) -> Unit,
     onOpenHomeRegionPicker: () -> Unit,
     onTitleClick: (StreamingTitle) -> Unit,
     onRetry: () -> Unit,
@@ -293,21 +297,21 @@ fun CountriesScreen(
                 }
             }
 
-            // Active Country Banner + Media Filter Row
+            // Active Country Banner + Streaming Service & Media Filters
             item(key = "selected_country_controls") {
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "${state.selectedCountry.flag} Netflix ${state.selectedCountry.name}",
+                            text = "${state.selectedCountry.flag} ${state.selectedCountry.name} • ${state.serviceFilter.label}",
                             style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.onBackground
                         )
@@ -318,10 +322,48 @@ fun CountriesScreen(
                         )
                     }
 
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.testTag("library_service_filter_row")
+                    ) {
+                        items(LibraryServiceFilter.entries, key = { it.name }) { service ->
+                            val isSelected = service == state.serviceFilter
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { onServiceFilterChanged(service) },
+                                label = {
+                                    Text(
+                                        text = service.label,
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .sPenHoverGlow(shape = RoundedCornerShape(14.dp))
+                                    .testTag("library_service_${service.name.lowercase()}"),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = isSelected,
+                                    borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                    selectedBorderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.72f)
+                                )
+                            )
+                        }
+                    }
+
                     MediaFilterRow(
                         selected = state.mediaFilter,
                         onSelected = onMediaFilterChanged,
-                        testTagPrefix = "library_filter"
+                        testTagPrefix = "library_filter",
+                        modifier = Modifier.padding(horizontal = 16.dp)
                     )
                 }
             }

@@ -3,6 +3,7 @@ package com.example.data.repository
 import android.util.Log
 import com.example.data.model.CountryAvailability
 import com.example.data.model.GlobalAvailabilityReport
+import com.example.data.model.LibraryServiceFilter
 import com.example.data.model.MediaFilter
 import com.example.data.model.NetflixCountryCatalog
 import com.example.data.model.RottenTomatoesRating
@@ -36,13 +37,15 @@ class StreamingRepository(
         ).map { applyCachedRottenTomatoes(it) }
     }
 
-    suspend fun getNetflixLibrary(
+    suspend fun getCountryLibrary(
         countryCode: String,
-        filter: MediaFilter
+        filter: MediaFilter,
+        serviceFilter: LibraryServiceFilter = LibraryServiceFilter.ALL
     ): List<StreamingTitle> {
-        return client.getNetflixLibraryTitles(
+        return client.getLibraryTitles(
             countryCode = countryCode,
-            filter = filter
+            filter = filter,
+            serviceFilter = serviceFilter
         ).map { applyCachedRottenTomatoes(it) }
     }
 
@@ -67,7 +70,7 @@ class StreamingRepository(
         )
     }
 
-    fun scanGlobalNetflixAvailability(
+    fun scanGlobalStreamingAvailability(
         title: StreamingTitle,
         forceRefresh: Boolean = false
     ): Flow<GlobalAvailabilityReport> = flow {
@@ -100,7 +103,7 @@ class StreamingRepository(
                 async {
                     try {
                         batch to Result.success(
-                            client.checkNetflixBatch(
+                            client.checkGlobalStreamingBatch(
                                 nodeId = title.id,
                                 countries = batch,
                                 fallbackPath = title.justWatchPath
@@ -153,6 +156,12 @@ class StreamingRepository(
 
         emit(finalReport)
     }
+
+    /** Backwards-compatible alias for watchlist background checks and callers. */
+    fun scanGlobalNetflixAvailability(
+        title: StreamingTitle,
+        forceRefresh: Boolean = false
+    ): Flow<GlobalAvailabilityReport> = scanGlobalStreamingAvailability(title, forceRefresh)
 
     companion object {
         val sharedRottenTomatoesClient: RottenTomatoesClient = RottenTomatoesClient()

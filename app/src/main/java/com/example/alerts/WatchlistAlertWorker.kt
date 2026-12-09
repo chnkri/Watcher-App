@@ -9,9 +9,13 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.example.data.repository.CloudWatchlistDataSource
+import com.example.data.repository.LocalWatchlistRepository
 import com.example.data.repository.StreamingRepository
+import com.example.data.repository.WatchlistDataSource
 import com.example.data.repository.WatchlistRepository
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.last
@@ -26,16 +30,24 @@ class WatchlistAlertWorker(
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result {
-        val uid = Firebase.auth.currentUser?.uid
-        if (uid.isNullOrBlank()) {
-            Log.d(WORKER_TAG, "Skipping background alert check: user not signed in")
-            return Result.success()
+        val uid = if (FirebaseApp.getApps(applicationContext).isNotEmpty()) {
+            Firebase.auth.currentUser?.uid
+        } else {
+            null
         }
 
-        val watchlistRepository = WatchlistRepository(applicationContext)
+        val dataSource: WatchlistDataSource = if (!uid.isNullOrBlank()) {
+            CloudWatchlistDataSource(
+                repository = WatchlistRepository(applicationContext),
+                userId = uid
+            )
+        } else {
+            LocalWatchlistRepository(applicationContext)
+        }
+
         val streamingRepository = StreamingRepository()
 
-        val items = watchlistRepository.fetchWatchlistOnce(uid).getOrElse { error ->
+        val items = dataSource.fetchWatchlistOnce().getOrElse { error ->
             Log.w(WORKER_TAG, "Failed to load watchlist for background check", error)
             return Result.retry()
         }
@@ -58,8 +70,7 @@ class WatchlistAlertWorker(
                     .filter { it in latestCodes }
                     .distinct()
 
-                watchlistRepository.recordAvailabilityCheck(
-                    userId = uid,
+                dataSource.recordAvailabilityCheck(
                     itemId = item.id.ifBlank { item.titleId },
                     availableCodes = latestCodes,
                     newlyAvailableCodes = combinedNew

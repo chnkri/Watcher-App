@@ -98,6 +98,7 @@ class WatchlistRepository(
         title: StreamingTitle,
         initialAvailableCodes: List<String> = emptyList(),
         alertEnabled: Boolean = true,
+        watched: Boolean = false,
         hasScanned: Boolean = false
     ): Result<Unit> {
         val docId = WatchlistItem.sanitizeDocId(title.id)
@@ -121,7 +122,7 @@ class WatchlistRepository(
                 "imdbScore" to title.imdbScore?.coerceIn(0.0, 10.0),
                 "justWatchPath" to title.justWatchPath?.take(300),
                 "alertEnabled" to alertEnabled,
-                "watched" to false,
+                "watched" to watched,
                 "availableCountryCodes" to normalizedCodes,
                 "newlyAvailableCountryCodes" to emptyList<String>(),
                 "lastCheckedAt" to if (hasScanned) FieldValue.serverTimestamp() else null,

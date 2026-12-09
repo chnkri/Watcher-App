@@ -11,8 +11,10 @@ import com.example.data.model.RecommendedTitle
 import com.example.data.model.RottenTomatoesRating
 import com.example.data.model.StreamingTitle
 import com.example.data.model.WatchlistItem
+import com.example.data.repository.LocalWatchlistRepository
 import com.example.data.repository.StreamingRepository
-import com.example.data.repository.WatchlistRepository
+import com.example.data.repository.WatchlistDataSource
+import com.example.data.repository.WatchlistStorageMode
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -58,12 +60,14 @@ sealed interface RecommendationsUiState {
 }
 
 class WatchlistViewModel(
-    private val watchlistRepository: WatchlistRepository,
+    private val watchlistDataSource: WatchlistDataSource,
     private val streamingRepository: StreamingRepository,
-    private val currentUserId: String,
     private val appContext: Context,
+    private val localMigrationSource: LocalWatchlistRepository? = null,
     private val recommendationService: WatchlistRecommendationService = WatchlistRecommendationService(streamingRepository)
 ) : ViewModel() {
+
+    val storageMode: WatchlistStorageMode = watchlistDataSource.storageMode
 
     private val _watchlistRatings = MutableStateFlow<Map<String, RottenTomatoesRating>>(emptyMap())
     val watchlistRatings: StateFlow<Map<String, RottenTomatoesRating>> = _watchlistRatings.asStateFlow()
@@ -76,8 +80,8 @@ class WatchlistViewModel(
     private var lastRecommendedSignature: String? = null
     private var recommendationVariationCounter: Int = 0
 
-    val watchlistState: StateFlow<WatchlistUiState> = watchlistRepository
-        .observeWatchlist(currentUserId)
+    val watchlistState: StateFlow<WatchlistUiState> = watchlistDataSource
+        .observeWatchlist()
         .onEach { items ->
             val hasActiveAlerts = items.any { it.alertEnabled && !it.watched }
             if (hasActiveAlerts) {
@@ -113,6 +117,59 @@ class WatchlistViewModel(
     private val _feedbackMessage = MutableStateFlow<String?>(null)
     val feedbackMessage: StateFlow<String?> = _feedbackMessage.asStateFlow()
 
+    init {
+        if (storageMode == WatchlistStorageMode.GOOGLE_CLOUD && localMigrationSource != null) {
+            migrateLocalItemsToCloud(localMigrationSource)
+        }
+    }
+
+    private fun migrateLocalItemsToCloud(localRepo: LocalWatchlistRepository) {
+        viewModelScope.launch {
+            try {
+                val localItems = localRepo.fetchWatchlistOnce().getOrNull().orEmpty()
+                if (localItems.isEmpty()) return@launch
+
+                val cloudItems = watchlistDataSource.fetchWatchlistOnce().getOrElse { return@launch }
+                val cloudIds = buildSet {
+                    cloudItems.forEach { item ->
+                        if (item.id.isNotBlank()) add(item.id)
+                        if (item.titleId.isNotBlank()) add(WatchlistItem.sanitizeDocId(item.titleId))
+                    }
+                }
+
+                var migratedCount = 0
+                for (localItem in localItems) {
+                    val sanitizedId = localItem.id.ifBlank { WatchlistItem.sanitizeDocId(localItem.titleId) }
+                    if (sanitizedId in cloudIds) {
+                        localRepo.removeFromWatchlist(sanitizedId)
+                        continue
+                    }
+
+                    val uploadResult = watchlistDataSource.addToWatchlist(
+                        title = localItem.toStreamingTitle(),
+                        initialAvailableCodes = localItem.availableCountryCodes,
+                        alertEnabled = localItem.alertEnabled,
+                        watched = localItem.watched,
+                        hasScanned = localItem.lastCheckedAt != null
+                    )
+                    if (uploadResult.isSuccess) {
+                        localRepo.removeFromWatchlist(sanitizedId)
+                        migratedCount++
+                    }
+                }
+
+                if (migratedCount > 0) {
+                    val suffix = if (migratedCount == 1) "title" else "titles"
+                    _feedbackMessage.value = "Synced $migratedCount $suffix from this phone to Google Watchlist"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(WATCHLIST_VM_TAG, "Failed to migrate local phone watchlist to Google Cloud", e)
+            }
+        }
+    }
+
     fun setFilter(filter: WatchlistFilter) {
         _selectedFilter.value = filter
     }
@@ -141,7 +198,7 @@ class WatchlistViewModel(
         val existing = findWatchlistItem(title.id)
         viewModelScope.launch {
             if (existing != null) {
-                watchlistRepository.removeFromWatchlist(currentUserId, existing.id.ifBlank { title.id })
+                watchlistDataSource.removeFromWatchlist(existing.id.ifBlank { title.id })
                     .onSuccess {
                         _feedbackMessage.value = "Removed \"${title.title}\" from Watchlist"
                     }
@@ -149,15 +206,19 @@ class WatchlistViewModel(
                         _feedbackMessage.value = err.localizedMessage ?: "Couldn't remove from Watchlist."
                     }
             } else {
-                watchlistRepository.addToWatchlist(
-                    userId = currentUserId,
+                watchlistDataSource.addToWatchlist(
                     title = title,
                     initialAvailableCodes = currentAvailableCodes,
                     alertEnabled = true,
+                    watched = false,
                     hasScanned = hasScanned
                 ).onSuccess {
                     WatchlistAlertScheduler.schedulePeriodicChecks(appContext)
-                    _feedbackMessage.value = "Added \"${title.title}\" to Watchlist with alerts on"
+                    _feedbackMessage.value = if (storageMode == WatchlistStorageMode.LOCAL_PHONE) {
+                        "Saved \"${title.title}\" to this phone's Watchlist"
+                    } else {
+                        "Added \"${title.title}\" to Watchlist with alerts on"
+                    }
                     if (!hasScanned) {
                         checkSingleItemAvailabilityInBackground(title)
                     }
@@ -175,8 +236,7 @@ class WatchlistViewModel(
                     .scanGlobalNetflixAvailability(title, forceRefresh = false)
                     .last()
                 val codes = report.availableCountries.map { it.country.code }.sorted()
-                watchlistRepository.recordAvailabilityCheck(
-                    userId = currentUserId,
+                watchlistDataSource.recordAvailabilityCheck(
                     itemId = title.id,
                     availableCodes = codes,
                     newlyAvailableCodes = emptyList()
@@ -210,8 +270,7 @@ class WatchlistViewModel(
         }
 
         viewModelScope.launch {
-            watchlistRepository.recordAvailabilityCheck(
-                userId = currentUserId,
+            watchlistDataSource.recordAvailabilityCheck(
                 itemId = existing.id.ifBlank { titleId },
                 availableCodes = latest,
                 newlyAvailableCodes = combinedNew
@@ -230,8 +289,7 @@ class WatchlistViewModel(
     fun toggleAlert(item: WatchlistItem) {
         val target = !item.alertEnabled
         viewModelScope.launch {
-            watchlistRepository.setAlertEnabled(
-                userId = currentUserId,
+            watchlistDataSource.setAlertEnabled(
                 itemId = item.id.ifBlank { item.titleId },
                 enabled = target
             ).onSuccess {
@@ -239,7 +297,7 @@ class WatchlistViewModel(
                     WatchlistAlertScheduler.schedulePeriodicChecks(appContext)
                 }
                 _feedbackMessage.value = if (target) {
-                    "Netflix alerts turned on for \"${item.title}\""
+                    "Streaming alerts turned on for \"${item.title}\""
                 } else {
                     "Alerts paused for \"${item.title}\""
                 }
@@ -252,8 +310,7 @@ class WatchlistViewModel(
     fun toggleWatched(item: WatchlistItem) {
         val target = !item.watched
         viewModelScope.launch {
-            watchlistRepository.setWatched(
-                userId = currentUserId,
+            watchlistDataSource.setWatched(
                 itemId = item.id.ifBlank { item.titleId },
                 watched = target
             ).onFailure { err ->
@@ -264,8 +321,7 @@ class WatchlistViewModel(
 
     fun removeItem(item: WatchlistItem) {
         viewModelScope.launch {
-            watchlistRepository.removeFromWatchlist(
-                userId = currentUserId,
+            watchlistDataSource.removeFromWatchlist(
                 itemId = item.id.ifBlank { item.titleId }
             ).onSuccess {
                 _feedbackMessage.value = "Removed \"${item.title}\" from Watchlist"
@@ -278,8 +334,7 @@ class WatchlistViewModel(
     fun dismissNewAlert(item: WatchlistItem) {
         if (item.newlyAvailableCountryCodes.isEmpty()) return
         viewModelScope.launch {
-            watchlistRepository.dismissNewAlert(
-                userId = currentUserId,
+            watchlistDataSource.dismissNewAlert(
                 itemId = item.id.ifBlank { item.titleId }
             )
         }
@@ -311,8 +366,7 @@ class WatchlistViewModel(
                             .filter { it in latestCodes }
                             .distinct()
 
-                        watchlistRepository.recordAvailabilityCheck(
-                            userId = currentUserId,
+                        watchlistDataSource.recordAvailabilityCheck(
                             itemId = item.id.ifBlank { item.titleId },
                             availableCodes = latestCodes,
                             newlyAvailableCodes = combinedNew
@@ -335,9 +389,9 @@ class WatchlistViewModel(
                 }
 
                 _feedbackMessage.value = if (newlyAvailableTitles > 0) {
-                    "Alert! $newlyAvailableTitles title(s) newly available on Netflix."
+                    "Alert! $newlyAvailableTitles title(s) newly available to stream."
                 } else {
-                    "Checked ${toCheck.size} title(s) across 36 libraries — all up to date."
+                    "Checked ${toCheck.size} title(s) across 36 countries — all up to date."
                 }
             } finally {
                 _isCheckingAlerts.value = false

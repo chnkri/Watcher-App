@@ -228,7 +228,7 @@ class WatchlistRecommendationService(
             Recommend 6 movies or TV series they will love next.
             - Include a thoughtful mix matching the dominant formats (movies/series) and tones in their list.
             - Do NOT include any title already listed above.
-            - Favor acclaimed, widely streamable titles available in international Netflix catalogs when appropriate.
+            - Favor acclaimed, widely streamable titles available across major international streaming catalogs when appropriate.
             - In each "reason", directly connect the pick to specific titles or themes from their watchlist.$diversityNote
         """.trimIndent()
     }
