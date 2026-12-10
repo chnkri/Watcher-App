@@ -35,6 +35,12 @@ service cloud.firestore {
              (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() == 2));
     }
 
+    function isValidStringList(listVal, maxItems) {
+      return listVal is list &&
+             listVal.size() <= maxItems &&
+             (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() >= 1 && listVal[0].size() <= 64));
+    }
+
     // --- VALIDATION BLUEPRINT: WatchlistItem ---
     function isValidWatchlistItem(data, userId) {
       return data.userId is string &&
@@ -59,7 +65,33 @@ service cloud.firestore {
              (!('shortDescription' in data) || data.shortDescription == null || (data.shortDescription is string && data.shortDescription.size() <= 2000)) &&
              (!('imdbScore' in data) || data.imdbScore == null || (data.imdbScore is number && data.imdbScore >= 0 && data.imdbScore <= 10)) &&
              (!('justWatchPath' in data) || data.justWatchPath == null || (data.justWatchPath is string && data.justWatchPath.size() <= 300)) &&
+             (!('genres' in data) || data.genres == null || isValidStringList(data.genres, 12)) &&
+             (!('userRating' in data) || data.userRating == null || (data.userRating is number && data.userRating >= 0 && data.userRating <= 5)) &&
+             (!('customListIds' in data) || data.customListIds == null || isValidStringList(data.customListIds, 30)) &&
              (!('lastCheckedAt' in data) || data.lastCheckedAt == null || (data.lastCheckedAt is timestamp && data.lastCheckedAt <= request.time)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    // --- VALIDATION BLUEPRINT: CustomWatchlist ---
+    function isValidCustomWatchlist(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.userId.size() >= 1 &&
+             data.userId.size() <= 128 &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 80 &&
+             data.listKind is string &&
+             (data.listKind == 'GENRE' || data.listKind == 'RATED_WATCHED' || data.listKind == 'CUSTOM') &&
+             data.mediaScope is string &&
+             (data.mediaScope == 'ALL' || data.mediaScope == 'MOVIE' || data.mediaScope == 'SERIES') &&
+             data.watchedOnly is bool &&
+             (!('genreFilter' in data) || data.genreFilter == null || (data.genreFilter is string && data.genreFilter.size() >= 1 && data.genreFilter.size() <= 48)) &&
+             (!('minUserRating' in data) || data.minUserRating == null || (data.minUserRating is number && data.minUserRating >= 0 && data.minUserRating <= 5)) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
@@ -95,6 +127,9 @@ service cloud.firestore {
                          'shortDescription',
                          'imdbScore',
                          'justWatchPath',
+                         'genres',
+                         'userRating',
+                         'customListIds',
                          'alertEnabled',
                          'watched',
                          'availableCountryCodes',
@@ -124,10 +159,61 @@ service cloud.firestore {
                            'newlyAvailableCountryCodes',
                            'lastCheckedAt',
                            'updatedAt'
-                         ])
+                         ]) ||
+                         // Action 5: Update personal rating (optionally alongside watched status)
+                         incoming().diff(existing()).affectedKeys().hasOnly(['userRating', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['userRating', 'watched', 'updatedAt']) ||
+                         // Action 6: Update custom list memberships
+                         incoming().diff(existing()).affectedKeys().hasOnly(['customListIds', 'updatedAt'])
                        );
 
       allow delete: if isOwner(userId) && isValidId(itemId);
+    }
+
+    // --- COLLECTION: /users/{userId}/watchlists/{listId} ---
+    match /users/{userId}/watchlists/{listId} {
+      allow get: if isOwner(userId) && isValidId(listId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(listId) &&
+                       incoming().keys().hasAll([
+                         'userId',
+                         'name',
+                         'listKind',
+                         'mediaScope',
+                         'watchedOnly',
+                         'createdAt',
+                         'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId',
+                         'name',
+                         'listKind',
+                         'mediaScope',
+                         'genreFilter',
+                         'minUserRating',
+                         'watchedOnly',
+                         'createdAt',
+                         'updatedAt'
+                       ]) &&
+                       isValidCustomWatchlist(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(listId) &&
+                       isValidCustomWatchlist(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'name',
+                         'mediaScope',
+                         'genreFilter',
+                         'minUserRating',
+                         'watchedOnly',
+                         'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(listId);
     }
   }
 }

@@ -7,6 +7,8 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.model.AppDisplayPreferences
+import com.example.data.model.WatchlistSortMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.util.Locale
@@ -21,6 +23,13 @@ class UserPreferencesRepository(private val context: Context) {
         val HOME_COUNTRY_CODE = stringPreferencesKey("home_country_code")
         val RECENT_SEARCHES = stringPreferencesKey("recent_searches_delimited")
         val USE_LOCAL_WATCHLIST = booleanPreferencesKey("use_local_watchlist")
+        val WATCHLIST_SORT_MODE = stringPreferencesKey("watchlist_sort_mode")
+        val SHOW_DISCOVERY_FILTERS = booleanPreferencesKey("pref_show_discovery_filters")
+        val SHOW_WATCHLIST_AUTO_SORT = booleanPreferencesKey("pref_show_watchlist_auto_sort")
+        val SHOW_WATCHLIST_RECOMMENDATIONS = booleanPreferencesKey("pref_show_watchlist_recs")
+        val SHOW_NEXT_WATCH_SUGGESTIONS = booleanPreferencesKey("pref_show_next_watch")
+        val SHOW_SERIES_SEASONS = booleanPreferencesKey("pref_show_series_seasons")
+        val SHOW_CRITIC_RATINGS = booleanPreferencesKey("pref_show_critic_ratings")
     }
 
     private val defaultCountryCode: String
@@ -41,6 +50,21 @@ class UserPreferencesRepository(private val context: Context) {
         prefs[Keys.USE_LOCAL_WATCHLIST] ?: false
     }
 
+    val watchlistSortMode: Flow<WatchlistSortMode> = context.userPreferencesDataStore.data.map { prefs ->
+        WatchlistSortMode.fromStored(prefs[Keys.WATCHLIST_SORT_MODE])
+    }
+
+    val displayPreferences: Flow<AppDisplayPreferences> = context.userPreferencesDataStore.data.map { prefs ->
+        AppDisplayPreferences(
+            showDiscoveryFilters = prefs[Keys.SHOW_DISCOVERY_FILTERS] ?: true,
+            showWatchlistAutoSort = prefs[Keys.SHOW_WATCHLIST_AUTO_SORT] ?: true,
+            showWatchlistRecommendations = prefs[Keys.SHOW_WATCHLIST_RECOMMENDATIONS] ?: true,
+            showNextWatchSuggestions = prefs[Keys.SHOW_NEXT_WATCH_SUGGESTIONS] ?: true,
+            showSeriesSeasons = prefs[Keys.SHOW_SERIES_SEASONS] ?: true,
+            showCriticRatings = prefs[Keys.SHOW_CRITIC_RATINGS] ?: true
+        )
+    }
+
     suspend fun setHomeCountryCode(code: String) {
         context.userPreferencesDataStore.edit { prefs ->
             prefs[Keys.HOME_COUNTRY_CODE] = code.uppercase()
@@ -50,6 +74,23 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun setUseLocalWatchlist(enabled: Boolean) {
         context.userPreferencesDataStore.edit { prefs ->
             prefs[Keys.USE_LOCAL_WATCHLIST] = enabled
+        }
+    }
+
+    suspend fun setWatchlistSortMode(mode: WatchlistSortMode) {
+        context.userPreferencesDataStore.edit { prefs ->
+            prefs[Keys.WATCHLIST_SORT_MODE] = mode.name
+        }
+    }
+
+    suspend fun setDisplayPreferences(updated: AppDisplayPreferences) {
+        context.userPreferencesDataStore.edit { prefs ->
+            prefs[Keys.SHOW_DISCOVERY_FILTERS] = updated.showDiscoveryFilters
+            prefs[Keys.SHOW_WATCHLIST_AUTO_SORT] = updated.showWatchlistAutoSort
+            prefs[Keys.SHOW_WATCHLIST_RECOMMENDATIONS] = updated.showWatchlistRecommendations
+            prefs[Keys.SHOW_NEXT_WATCH_SUGGESTIONS] = updated.showNextWatchSuggestions
+            prefs[Keys.SHOW_SERIES_SEASONS] = updated.showSeriesSeasons
+            prefs[Keys.SHOW_CRITIC_RATINGS] = updated.showCriticRatings
         }
     }
 

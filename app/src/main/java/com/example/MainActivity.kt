@@ -1,6 +1,8 @@
 package com.example
 
+import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -88,13 +90,17 @@ import com.example.data.firebase.authStateFlow
 import com.example.data.firebase.configureAppCheck
 import com.example.data.firebase.signOutUser
 import com.example.data.model.RottenTomatoesRating
+import com.example.data.model.SharedWatchlistPayload
 import com.example.data.model.StreamingTitle
 import com.example.data.model.WatchlistItem
+import com.example.data.model.WatchlistShareLinkCodec
 import com.example.data.repository.CloudWatchlistDataSource
 import com.example.data.repository.LocalWatchlistRepository
 import com.example.data.repository.StreamingRepository
 import com.example.data.repository.WatchlistRepository
+import com.example.ui.components.DisplaySettingsDialog
 import com.example.ui.components.HomeRegionPickerDialog
+import com.example.ui.components.ImportSharedWatchlistDialog
 import com.example.ui.components.luxuryHairlineBorder
 import com.example.ui.components.sPenHoverGlow
 import com.example.ui.screens.CountriesScreen
@@ -121,6 +127,9 @@ private const val ROUTE_WATCHLIST = "watchlist"
 private const val ROUTE_DETAIL = "title_detail"
 
 class MainActivity : ComponentActivity() {
+    private var incomingShareUri by mutableStateOf<Uri?>(null)
+    private var openWatchlistRequest by mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configureAppCheck(this, intent)
@@ -131,11 +140,34 @@ class MainActivity : ComponentActivity() {
         NetflixAlertNotifier.ensureChannel(this)
         val openWatchlistInitially =
             intent?.getBooleanExtra(NetflixAlertNotifier.EXTRA_OPEN_WATCHLIST, false) == true
+        handleIncomingIntent(intent)
 
         setContent {
             StreamAtlasTheme {
-                StreamAtlasApp(openWatchlistInitially = openWatchlistInitially)
+                StreamAtlasApp(
+                    openWatchlistInitially = openWatchlistInitially,
+                    incomingShareUri = incomingShareUri,
+                    onConsumeIncomingShareUri = { incomingShareUri = null },
+                    openWatchlistRequest = openWatchlistRequest,
+                    onConsumeOpenWatchlistRequest = { openWatchlistRequest = false }
+                )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        val dataUri = intent?.data
+        if (WatchlistShareLinkCodec.isShareUri(dataUri)) {
+            incomingShareUri = dataUri
+        }
+        if (intent?.getBooleanExtra(NetflixAlertNotifier.EXTRA_OPEN_WATCHLIST, false) == true) {
+            openWatchlistRequest = true
         }
     }
 }
@@ -143,6 +175,10 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun StreamAtlasApp(
     openWatchlistInitially: Boolean = false,
+    incomingShareUri: Uri? = null,
+    onConsumeIncomingShareUri: () -> Unit = {},
+    openWatchlistRequest: Boolean = false,
+    onConsumeOpenWatchlistRequest: () -> Unit = {},
     streamViewModel: StreamAtlasViewModel = viewModel()
 ) {
     val context = LocalContext.current
@@ -167,6 +203,21 @@ fun StreamAtlasApp(
                 scope = scope
             )
         }
+    }
+
+    var pendingSharedPayload by remember { mutableStateOf<SharedWatchlistPayload?>(null) }
+    var incomingShareError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(incomingShareUri) {
+        val uri = incomingShareUri ?: return@LaunchedEffect
+        WatchlistShareLinkCodec.decodeFromUri(uri)
+            .onSuccess { payload ->
+                pendingSharedPayload = payload
+            }
+            .onFailure { err ->
+                incomingShareError = err.localizedMessage ?: "Couldn't open shared watchlist link."
+            }
+        onConsumeIncomingShareUri()
     }
 
     val user = currentUser
@@ -210,6 +261,13 @@ fun StreamAtlasApp(
             isFirebaseReady = isFirebaseReady,
             watchlistViewModel = watchlistViewModel,
             openWatchlistInitially = openWatchlistInitially,
+            openWatchlistRequest = openWatchlistRequest,
+            onConsumeOpenWatchlistRequest = onConsumeOpenWatchlistRequest,
+            pendingSharedPayload = pendingSharedPayload,
+            onShowSharedPayload = { pendingSharedPayload = it },
+            onDismissSharedPayload = { pendingSharedPayload = null },
+            incomingShareError = incomingShareError,
+            onConsumeIncomingShareError = { incomingShareError = null },
             onSignOut = {
                 streamViewModel.setUseLocalWatchlist(true)
                 signOutUser(
@@ -228,6 +286,13 @@ private fun StreamAtlasShell(
     isFirebaseReady: Boolean,
     watchlistViewModel: WatchlistViewModel,
     openWatchlistInitially: Boolean,
+    openWatchlistRequest: Boolean,
+    onConsumeOpenWatchlistRequest: () -> Unit,
+    pendingSharedPayload: SharedWatchlistPayload?,
+    onShowSharedPayload: (SharedWatchlistPayload) -> Unit,
+    onDismissSharedPayload: () -> Unit,
+    incomingShareError: String?,
+    onConsumeIncomingShareError: () -> Unit,
     onSignOut: () -> Unit
 ) {
     val navController = rememberNavController()
@@ -240,14 +305,20 @@ private fun StreamAtlasShell(
     val homeCountry by streamViewModel.homeCountry.collectAsStateWithLifecycle()
     val recentSearches by streamViewModel.recentSearches.collectAsStateWithLifecycle()
     val useLocalWatchlist by streamViewModel.useLocalWatchlist.collectAsStateWithLifecycle()
+    val watchlistSortMode by streamViewModel.watchlistSortMode.collectAsStateWithLifecycle()
+    val displayPreferences by streamViewModel.displayPreferences.collectAsStateWithLifecycle()
 
     val watchlistState by watchlistViewModel.watchlistState.collectAsStateWithLifecycle()
+    val customWatchlists by watchlistViewModel.customWatchlists.collectAsStateWithLifecycle()
+    val selectedCollection by watchlistViewModel.selectedCollection.collectAsStateWithLifecycle()
     val watchlistFilter by watchlistViewModel.selectedFilter.collectAsStateWithLifecycle()
     val isCheckingAlerts by watchlistViewModel.isCheckingAlerts.collectAsStateWithLifecycle()
     val checkProgressText by watchlistViewModel.checkProgressText.collectAsStateWithLifecycle()
     val feedbackMessage by watchlistViewModel.feedbackMessage.collectAsStateWithLifecycle()
+    val isImportingSharedList by watchlistViewModel.isImportingSharedList.collectAsStateWithLifecycle()
     val watchlistRatings by watchlistViewModel.watchlistRatings.collectAsStateWithLifecycle()
     val recommendationsState by watchlistViewModel.recommendationsState.collectAsStateWithLifecycle()
+    val nextWatchState by watchlistViewModel.nextWatchState.collectAsStateWithLifecycle()
 
     val savedTitleIds: Set<String> = remember(watchlistState) {
         val items = (watchlistState as? WatchlistUiState.Success)?.items.orEmpty()
@@ -266,8 +337,15 @@ private fun StreamAtlasShell(
             watchlistViewModel.consumeFeedbackMessage()
         }
     }
+    LaunchedEffect(incomingShareError) {
+        if (incomingShareError != null) {
+            snackbarHostState.showSnackbar(incomingShareError)
+            onConsumeIncomingShareError()
+        }
+    }
 
     var showHomeRegionDialog by rememberSaveable { mutableStateOf(false) }
+    var showDisplaySettingsDialog by rememberSaveable { mutableStateOf(false) }
 
     val unreadAlertCount = remember(watchlistState) {
         (watchlistState as? WatchlistUiState.Success)
@@ -287,6 +365,13 @@ private fun StreamAtlasShell(
             }
             launchSingleTop = true
             restoreState = true
+        }
+    }
+
+    LaunchedEffect(openWatchlistRequest) {
+        if (openWatchlistRequest) {
+            navigateToTab(ROUTE_WATCHLIST)
+            onConsumeOpenWatchlistRequest()
         }
     }
 
@@ -442,12 +527,18 @@ private fun StreamAtlasShell(
                             state = searchState,
                             homeCountry = homeCountry,
                             recentSearches = recentSearches,
+                            displayPreferences = displayPreferences,
                             onQueryChanged = streamViewModel::onQueryChanged,
                             onSearchSubmitted = streamViewModel::onSearchSubmitted,
                             onClearSearch = streamViewModel::onClearSearch,
                             onMediaFilterChanged = streamViewModel::onSearchMediaFilterChanged,
+                            onGenreChanged = streamViewModel::onSearchGenreChanged,
+                            onMinRatingChanged = streamViewModel::onSearchMinRatingChanged,
+                            onServiceChanged = streamViewModel::onSearchServiceChanged,
+                            onClearDiscoveryFilters = streamViewModel::onClearDiscoveryFilters,
                             onClearRecentSearches = streamViewModel::clearRecentSearches,
                             onOpenHomeRegionPicker = { showHomeRegionDialog = true },
+                            onOpenDisplaySettings = { showDisplaySettingsDialog = true },
                             onTitleClick = openTitle,
                             onRetry = streamViewModel::retrySearchOrTrending
                         )
@@ -462,6 +553,7 @@ private fun StreamAtlasShell(
                             onMediaFilterChanged = streamViewModel::onLibraryMediaFilterChanged,
                             onServiceFilterChanged = streamViewModel::onLibraryServiceFilterChanged,
                             onOpenHomeRegionPicker = { showHomeRegionDialog = true },
+                            onOpenDisplaySettings = { showDisplaySettingsDialog = true },
                             onTitleClick = openTitle,
                             onRetry = streamViewModel::retryCountryLibrary
                         )
@@ -486,6 +578,11 @@ private fun StreamAtlasShell(
                                 uiState = watchlistState,
                                 storageMode = watchlistViewModel.storageMode,
                                 isGoogleSignInAvailable = isFirebaseReady,
+                                displayPreferences = displayPreferences,
+                                sortMode = watchlistSortMode,
+                                nextWatchState = nextWatchState,
+                                customWatchlists = customWatchlists,
+                                selectedCollection = selectedCollection,
                                 selectedFilter = watchlistFilter,
                                 isCheckingAlerts = isCheckingAlerts,
                                 checkProgressText = checkProgressText,
@@ -496,7 +593,23 @@ private fun StreamAtlasShell(
                                 userDisplayLabel = currentUser?.displayName
                                     ?.takeIf { it.isNotBlank() }
                                     ?: currentUser?.email,
+                                onSelectCollection = watchlistViewModel::selectCollection,
+                                onCreateGenreWatchlist = watchlistViewModel::createGenreWatchlist,
+                                onCreateRatedWatchedWatchlist = watchlistViewModel::createRatedWatchedWatchlist,
+                                onDeleteCustomWatchlist = watchlistViewModel::deleteCustomWatchlist,
+                                onRateItem = watchlistViewModel::rateItem,
+                                onToggleItemInCustomList = watchlistViewModel::toggleItemInCustomList,
                                 onFilterSelected = watchlistViewModel::setFilter,
+                                onSortModeSelected = streamViewModel::setWatchlistSortMode,
+                                onLoadNextWatch = { item, forceRefresh ->
+                                    watchlistViewModel.loadNextWatchForTitle(
+                                        completedTitle = item.toStreamingTitle(),
+                                        userRating = item.resolvedUserRating(),
+                                        countryCode = homeCountry.code,
+                                        forceRefresh = forceRefresh
+                                    )
+                                },
+                                onOpenDisplaySettings = { showDisplaySettingsDialog = true },
                                 onCheckAlertsNow = watchlistViewModel::checkAllWatchlistAlertsNow,
                                 onEnsureRecommendations = {
                                     watchlistViewModel.ensureRecommendationsLoaded(homeCountry.code)
@@ -526,6 +639,7 @@ private fun StreamAtlasShell(
                                 onToggleAlert = watchlistViewModel::toggleAlert,
                                 onToggleWatched = watchlistViewModel::toggleWatched,
                                 onRemoveItem = watchlistViewModel::removeItem,
+                                onImportSharedList = onShowSharedPayload,
                                 onSignOutClick = onSignOut
                             )
                         }
@@ -543,8 +657,13 @@ private fun StreamAtlasShell(
                         TitleDetailScreen(
                             state = detailState,
                             homeCountry = homeCountry,
+                            displayPreferences = displayPreferences,
+                            nextWatchState = nextWatchState,
+                            savedTitleIds = savedTitleIds,
                             isInWatchlist = savedItem != null,
                             isAlertEnabled = savedItem?.alertEnabled == true,
+                            isWatched = savedItem?.watched == true,
+                            userRating = savedItem?.resolvedUserRating(),
                             onToggleWatchlist = { title, availableCodes, hasScanned ->
                                 if (currentUser == null) {
                                     streamViewModel.setUseLocalWatchlist(true)
@@ -560,9 +679,51 @@ private fun StreamAtlasShell(
                                     watchlistViewModel.toggleAlert(savedItem)
                                 }
                             },
+                            onSaveWatchedAndRating = { title, availableCodes, hasScanned, watched, rating ->
+                                if (currentUser == null) {
+                                    streamViewModel.setUseLocalWatchlist(true)
+                                }
+                                watchlistViewModel.saveOrUpdateWatchedAndRating(
+                                    title = title,
+                                    currentAvailableCodes = availableCodes,
+                                    hasScanned = hasScanned,
+                                    watched = watched,
+                                    rating = rating
+                                )
+                            },
                             onSyncLoadedAvailability = { titleId, availableCodes ->
                                 watchlistViewModel.syncScannedAvailability(titleId, availableCodes)
                             },
+                            onEnsureNextWatch = { completedTitle, rating ->
+                                watchlistViewModel.loadNextWatchForTitle(
+                                    completedTitle = completedTitle,
+                                    userRating = rating,
+                                    countryCode = homeCountry.code,
+                                    forceRefresh = false
+                                )
+                            },
+                            onRefreshNextWatch = { completedTitle, rating ->
+                                watchlistViewModel.loadNextWatchForTitle(
+                                    completedTitle = completedTitle,
+                                    userRating = rating,
+                                    countryCode = homeCountry.code,
+                                    forceRefresh = true
+                                )
+                            },
+                            onNextWatchTitleClick = openTitle,
+                            onSaveNextWatchTitle = { recTitle ->
+                                if (currentUser == null) {
+                                    streamViewModel.setUseLocalWatchlist(true)
+                                }
+                                watchlistViewModel.toggleWatchlist(
+                                    title = recTitle,
+                                    currentAvailableCodes = emptyList(),
+                                    hasScanned = false
+                                )
+                            },
+                            onOpenDisplaySettings = { showDisplaySettingsDialog = true },
+                            onSeasonCountrySelected = streamViewModel::onDetailSeasonCountrySelected,
+                            onRetrySeasons = streamViewModel::retrySeasonAvailability,
                             onBackClick = { navController.popBackStack() },
                             onProviderSelected = streamViewModel::onDetailProviderSelected,
                             onRegionSelected = streamViewModel::onDetailRegionSelected,
@@ -607,6 +768,38 @@ private fun StreamAtlasShell(
                 streamViewModel.setHomeCountry(selected)
             },
             onDismiss = { showHomeRegionDialog = false }
+        )
+    }
+
+    if (showDisplaySettingsDialog) {
+        DisplaySettingsDialog(
+            preferences = displayPreferences,
+            onUpdatePreferences = streamViewModel::updateDisplayPreferences,
+            onApplyMinimal = streamViewModel::applyMinimalMode,
+            onApplyDetailed = streamViewModel::applyDetailedMode,
+            onDismiss = { showDisplaySettingsDialog = false }
+        )
+    }
+
+    pendingSharedPayload?.let { payload ->
+        ImportSharedWatchlistDialog(
+            payload = payload,
+            savedTitleIds = savedTitleIds,
+            isImporting = isImportingSharedList,
+            onConfirmImport = { customName ->
+                if (currentUser == null) {
+                    streamViewModel.setUseLocalWatchlist(true)
+                }
+                watchlistViewModel.importSharedWatchlist(
+                    customName = customName,
+                    payload = payload,
+                    onImported = {
+                        onDismissSharedPayload()
+                        navigateToTab(ROUTE_WATCHLIST)
+                    }
+                )
+            },
+            onDismiss = onDismissSharedPayload
         )
     }
 }

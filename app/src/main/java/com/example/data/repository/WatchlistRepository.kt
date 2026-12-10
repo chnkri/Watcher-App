@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.R
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.handleFirestoreError
+import com.example.data.model.CustomWatchlist
 import com.example.data.model.StreamingTitle
 import com.example.data.model.WatchlistItem
 import com.google.firebase.Firebase
@@ -44,6 +45,9 @@ class WatchlistRepository(
 
     private fun watchlistCollection(userId: String) =
         db.collection("users").document(userId).collection("watchlist")
+
+    private fun customListsCollection(userId: String) =
+        db.collection("users").document(userId).collection("watchlists")
 
     fun observeWatchlist(userId: String): Flow<List<WatchlistItem>> = flow {
         require(userId.isNotBlank()) { "User ID must not be blank." }
@@ -99,6 +103,8 @@ class WatchlistRepository(
         initialAvailableCodes: List<String> = emptyList(),
         alertEnabled: Boolean = true,
         watched: Boolean = false,
+        userRating: Double? = null,
+        customListIds: List<String> = emptyList(),
         hasScanned: Boolean = false
     ): Result<Unit> {
         val docId = WatchlistItem.sanitizeDocId(title.id)
@@ -110,10 +116,20 @@ class WatchlistRepository(
                 .filter { it.length == 2 }
                 .distinct()
                 .take(50)
+            val normalizedGenres = title.genres
+                .map { it.trim().take(64) }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .take(12)
+            val normalizedLists = customListIds
+                .map { it.trim().take(64) }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .take(30)
 
             val rawPayload = mutableMapOf<String, Any?>(
                 "userId" to uid,
-                "titleId" to title.id.take(128),
+                "titleId" to title.id.ifBlank { docId }.take(128),
                 "title" to title.title.trim().ifBlank { "Untitled" }.take(300),
                 "mediaType" to title.mediaType.name,
                 "releaseYear" to title.releaseYear?.takeIf { it in 1850..2100 }?.toLong(),
@@ -121,6 +137,9 @@ class WatchlistRepository(
                 "shortDescription" to title.shortDescription?.take(2000),
                 "imdbScore" to title.imdbScore?.coerceIn(0.0, 10.0),
                 "justWatchPath" to title.justWatchPath?.take(300),
+                "genres" to normalizedGenres,
+                "userRating" to WatchlistItem.normalizeHalfStarRating(userRating),
+                "customListIds" to normalizedLists,
                 "alertEnabled" to alertEnabled,
                 "watched" to watched,
                 "availableCountryCodes" to normalizedCodes,
@@ -196,6 +215,63 @@ class WatchlistRepository(
         }
     }
 
+    suspend fun setUserRating(
+        userId: String,
+        itemId: String,
+        rating: Double?,
+        markWatched: Boolean? = null
+    ): Result<Unit> {
+        val docId = WatchlistItem.sanitizeDocId(itemId)
+        val docPath = "users/$userId/watchlist/$docId"
+        return try {
+            val uid = requireUserId(userId)
+            val cleanRating = WatchlistItem.normalizeHalfStarRating(rating)
+            val updates = mutableMapOf<String, Any?>(
+                "userRating" to cleanRating,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (markWatched != null) {
+                updates["watched"] = markWatched
+            }
+            watchlistCollection(uid).document(docId).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setCustomListIds(
+        userId: String,
+        itemId: String,
+        customListIds: List<String>
+    ): Result<Unit> {
+        val docId = WatchlistItem.sanitizeDocId(itemId)
+        val docPath = "users/$userId/watchlist/$docId"
+        return try {
+            val uid = requireUserId(userId)
+            val cleanIds = customListIds
+                .map { it.trim().take(64) }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .take(30)
+            watchlistCollection(uid).document(docId).update(
+                mapOf(
+                    "customListIds" to cleanIds,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun dismissNewAlert(userId: String, itemId: String): Result<Unit> {
         val docId = WatchlistItem.sanitizeDocId(itemId)
         val docPath = "users/$userId/watchlist/$docId"
@@ -250,6 +326,99 @@ class WatchlistRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    // --- Custom Watchlists Collection (/users/{userId}/watchlists/{listId}) ---
+
+    fun observeCustomWatchlists(userId: String): Flow<List<CustomWatchlist>> = flow {
+        require(userId.isNotBlank()) { "User ID must not be blank." }
+        val path = "users/$userId/watchlists"
+        emitAll(
+            customListsCollection(userId)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        CustomWatchlist::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == userId) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun fetchCustomWatchlistsOnce(userId: String): Result<List<CustomWatchlist>> {
+        val path = "users/$userId/watchlists"
+        return try {
+            requireUserId(userId)
+            val snapshot = customListsCollection(userId).get().await()
+            val lists = snapshot.toObjects(
+                CustomWatchlist::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )
+            Result.success(lists)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createCustomWatchlist(userId: String, list: CustomWatchlist): Result<Unit> {
+        val docId = WatchlistItem.sanitizeDocId(
+            list.id.ifBlank { CustomWatchlist.generateListId(list.name) }
+        )
+        val docPath = "users/$userId/watchlists/$docId"
+        return try {
+            val uid = requireUserId(userId)
+            val cleanName = list.name.trim().ifBlank { "My List" }.take(80)
+            val rawPayload = mutableMapOf<String, Any?>(
+                "userId" to uid,
+                "name" to cleanName,
+                "listKind" to list.resolvedKind().name,
+                "mediaScope" to list.resolvedMediaScope().name,
+                "genreFilter" to list.genreFilter?.trim()?.takeIf { it.isNotBlank() }?.take(48),
+                "minUserRating" to list.minUserRating?.takeIf { it > 0.0 }?.let {
+                    WatchlistItem.normalizeHalfStarRating(it)
+                },
+                "watchedOnly" to list.watchedOnly,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val cleanPayload = rawPayload.filterValues { it != null }
+            customListsCollection(uid).document(docId).set(cleanPayload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteCustomWatchlist(userId: String, listId: String): Result<Unit> {
+        val docId = WatchlistItem.sanitizeDocId(listId)
+        val docPath = "users/$userId/watchlists/$docId"
+        return try {
+            val uid = requireUserId(userId)
+            customListsCollection(uid).document(docId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
             Result.failure(e)
         }
     }

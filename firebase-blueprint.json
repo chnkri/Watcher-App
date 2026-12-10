@@ -2,7 +2,7 @@
   "entities": {
     "WatchlistItem": {
       "title": "WatchlistItem",
-      "description": "A movie or TV series saved to a user's Netflix availability watchlist, tracking alert settings and known available Netflix country libraries.",
+      "description": "A movie or TV series saved to a user's streaming availability watchlist, tracking genres, personal watched status, personal rating, custom list membership, and streaming availability alerts.",
       "type": "object",
       "properties": {
         "userId": {
@@ -42,6 +42,18 @@
           "type": "string",
           "description": "Optional catalog deep link path."
         },
+        "genres": {
+          "type": "array",
+          "description": "Optional list of genres for this movie or series."
+        },
+        "userRating": {
+          "type": "number",
+          "description": "Optional personal user star rating from 0.0 to 5.0 in 0.50-star increments."
+        },
+        "customListIds": {
+          "type": "array",
+          "description": "Optional list of custom watchlist IDs this item is pinned to."
+        },
         "alertEnabled": {
           "type": "boolean",
           "description": "Whether availability alerts are enabled for this title."
@@ -52,7 +64,7 @@
         },
         "availableCountryCodes": {
           "type": "array",
-          "description": "ISO 3166-1 alpha-2 country codes where this title is currently available on Netflix."
+          "description": "ISO 3166-1 alpha-2 country codes where this title is currently streaming."
         },
         "newlyAvailableCountryCodes": {
           "type": "array",
@@ -61,17 +73,17 @@
         "lastCheckedAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server timestamp of the most recent global Netflix availability check (submitted via FieldValue.serverTimestamp())."
+          "description": "Server timestamp of the most recent availability check."
         },
         "createdAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Immutable server creation timestamp (submitted via FieldValue.serverTimestamp())."
+          "description": "Immutable server creation timestamp."
         },
         "updatedAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server timestamp of the last update (submitted via FieldValue.serverTimestamp())."
+          "description": "Server timestamp of the last update."
         }
       },
       "required": [
@@ -86,6 +98,62 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CustomWatchlist": {
+      "title": "CustomWatchlist",
+      "description": "A user-defined custom watchlist filtered by genre & media type (Movies or Series) or by watched items meeting a minimum personal rating.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID matching request.auth.uid."
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the custom watchlist."
+        },
+        "listKind": {
+          "type": "string",
+          "enum": ["GENRE", "RATED_WATCHED", "CUSTOM"],
+          "description": "Type of watchlist collection."
+        },
+        "mediaScope": {
+          "type": "string",
+          "enum": ["ALL", "MOVIE", "SERIES"],
+          "description": "Whether this watchlist targets Movies, Series, or All."
+        },
+        "genreFilter": {
+          "type": "string",
+          "description": "Optional genre filter for genre-based watchlists."
+        },
+        "minUserRating": {
+          "type": "number",
+          "description": "Optional minimum personal star rating (0.0 to 5.0 in 0.50-star steps) for watched-by-rating lists."
+        },
+        "watchedOnly": {
+          "type": "boolean",
+          "description": "Whether this list includes only watched items."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "listKind",
+        "mediaScope",
+        "watchedOnly",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -93,7 +161,13 @@
       "schema": {
         "$ref": "#/entities/WatchlistItem"
       },
-      "description": "User-scoped watchlist items tracking desired movies and TV series and their global Netflix availability alert state."
+      "description": "User-scoped watchlist items tracking movies and TV series, genres, personal ratings, custom lists, and streaming alerts."
+    },
+    "/users/{userId}/watchlists/{listId}": {
+      "schema": {
+        "$ref": "#/entities/CustomWatchlist"
+      },
+      "description": "User-scoped custom watchlists organized by genre (movies/series separately) or by watched rating."
     }
   }
 }

@@ -2,11 +2,14 @@ package com.example.data.remote
 
 import android.util.Log
 import com.example.data.model.CountryAvailability
+import com.example.data.model.DiscoveryGenre
 import com.example.data.model.LibraryServiceFilter
 import com.example.data.model.MediaFilter
 import com.example.data.model.MediaType
 import com.example.data.model.NetflixCountry
 import com.example.data.model.OfferAccessType
+import com.example.data.model.SeasonStreamingInfo
+import com.example.data.model.SeriesSeasonReport
 import com.example.data.model.StreamingServiceOffer
 import com.example.data.model.StreamingTitle
 import com.example.data.model.VideoQuality
@@ -20,6 +23,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "JustWatchClient"
@@ -32,24 +36,84 @@ class JustWatchClient(
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
+    private val countryPackagesCache = ConcurrentHashMap<String, List<Pair<String, String>>>()
+
     suspend fun searchTitles(
         query: String,
         countryCode: String,
         filter: MediaFilter,
+        genre: DiscoveryGenre = DiscoveryGenre.ALL,
+        minImdbScore: Double? = null,
+        serviceFilter: LibraryServiceFilter = LibraryServiceFilter.ALL,
         limit: Int = 24
     ): List<StreamingTitle> = withContext(Dispatchers.IO) {
-        val filterObj = JSONObject().apply {
-            put("searchQuery", query.trim())
-            when (filter) {
-                MediaFilter.MOVIES -> put("objectTypes", JSONArray().put("MOVIE"))
-                MediaFilter.SERIES -> put("objectTypes", JSONArray().put("SHOW"))
-                MediaFilter.ALL -> Unit
-            }
+        val normalizedCountry = countryCode.uppercase(Locale.US)
+        val hasClientRefinement = minImdbScore != null || genre != DiscoveryGenre.ALL
+        val fetchLimit = if (hasClientRefinement) maxOf(limit, 48) else limit
+        val resolvedPackages = if (serviceFilter != LibraryServiceFilter.ALL) {
+            resolvePackageCodes(normalizedCountry, serviceFilter)
+        } else {
+            emptyList()
         }
-        fetchPopularTitles(
-            countryCode = countryCode,
-            limit = limit,
+
+        val filterObj = buildTitleFilterJson(
+            searchQuery = query.trim().takeIf { it.isNotBlank() },
+            filter = filter,
+            genre = genre,
+            packageCodes = resolvedPackages,
+            includeStreamingDefaultMonetization = query.isBlank() && resolvedPackages.isEmpty()
+        )
+
+        val rawResults = fetchPopularTitlesWithGenreFallback(
+            countryCode = normalizedCountry,
+            limit = fetchLimit,
             filterJson = filterObj
+        )
+        applyDiscoveryPostFilters(
+            titles = rawResults,
+            genre = genre,
+            minImdbScore = minImdbScore,
+            limit = limit,
+            sortByImdbWhenFiltered = query.isBlank()
+        )
+    }
+
+    suspend fun discoverTitles(
+        countryCode: String,
+        filter: MediaFilter,
+        genre: DiscoveryGenre = DiscoveryGenre.ALL,
+        minImdbScore: Double? = null,
+        serviceFilter: LibraryServiceFilter = LibraryServiceFilter.ALL,
+        limit: Int = 24
+    ): List<StreamingTitle> = withContext(Dispatchers.IO) {
+        val normalizedCountry = countryCode.uppercase(Locale.US)
+        val hasRatingFilter = minImdbScore != null
+        val fetchLimit = if (hasRatingFilter || genre != DiscoveryGenre.ALL) maxOf(limit, 54) else limit
+        val resolvedPackages = if (serviceFilter != LibraryServiceFilter.ALL) {
+            resolvePackageCodes(normalizedCountry, serviceFilter)
+        } else {
+            emptyList()
+        }
+
+        val filterObj = buildTitleFilterJson(
+            searchQuery = null,
+            filter = filter,
+            genre = genre,
+            packageCodes = resolvedPackages,
+            includeStreamingDefaultMonetization = resolvedPackages.isEmpty()
+        )
+
+        val rawResults = fetchPopularTitlesWithGenreFallback(
+            countryCode = normalizedCountry,
+            limit = fetchLimit,
+            filterJson = filterObj
+        )
+        applyDiscoveryPostFilters(
+            titles = rawResults,
+            genre = genre,
+            minImdbScore = minImdbScore,
+            limit = limit,
+            sortByImdbWhenFiltered = hasRatingFilter
         )
     }
 
@@ -58,30 +122,154 @@ class JustWatchClient(
         filter: MediaFilter,
         serviceFilter: LibraryServiceFilter = LibraryServiceFilter.ALL,
         limit: Int = 24
-    ): List<StreamingTitle> = withContext(Dispatchers.IO) {
-        val filterObj = JSONObject().apply {
-            if (serviceFilter.packageCodes.isNotEmpty()) {
-                val packagesArray = JSONArray()
-                serviceFilter.packageCodes.forEach { packagesArray.put(it) }
-                put("packages", packagesArray)
-            } else {
-                // Default to streaming-included titles (subscriptions / free / ad-supported)
-                put(
-                    "monetizationTypes",
-                    JSONArray().put("FLATRATE").put("FREE").put("ADS")
-                )
+    ): List<StreamingTitle> = discoverTitles(
+        countryCode = countryCode,
+        filter = filter,
+        genre = DiscoveryGenre.ALL,
+        minImdbScore = null,
+        serviceFilter = serviceFilter,
+        limit = limit
+    )
+
+    private fun buildTitleFilterJson(
+        searchQuery: String?,
+        filter: MediaFilter,
+        genre: DiscoveryGenre,
+        packageCodes: List<String>,
+        includeStreamingDefaultMonetization: Boolean
+    ): JSONObject = JSONObject().apply {
+        if (!searchQuery.isNullOrBlank()) {
+            put("searchQuery", searchQuery)
+        }
+        if (packageCodes.isNotEmpty()) {
+            val packagesArray = JSONArray()
+            packageCodes.forEach { packagesArray.put(it) }
+            put("packages", packagesArray)
+            put("monetizationTypes", JSONArray().put("FLATRATE").put("FREE").put("ADS"))
+        } else if (includeStreamingDefaultMonetization) {
+            put("monetizationTypes", JSONArray().put("FLATRATE").put("FREE").put("ADS"))
+        }
+        genre.justWatchCode?.let { code ->
+            put("genres", JSONArray().put(code))
+        }
+        when (filter) {
+            MediaFilter.MOVIES -> put("objectTypes", JSONArray().put("MOVIE"))
+            MediaFilter.SERIES -> put("objectTypes", JSONArray().put("SHOW"))
+            MediaFilter.ALL -> Unit
+        }
+    }
+
+    private fun applyDiscoveryPostFilters(
+        titles: List<StreamingTitle>,
+        genre: DiscoveryGenre,
+        minImdbScore: Double?,
+        limit: Int,
+        sortByImdbWhenFiltered: Boolean
+    ): List<StreamingTitle> {
+        var result = titles
+        if (genre != DiscoveryGenre.ALL) {
+            val matchedByGenre = result.filter { title ->
+                title.genres.isEmpty() || genre.matchesGenres(title.genres)
             }
-            when (filter) {
-                MediaFilter.MOVIES -> put("objectTypes", JSONArray().put("MOVIE"))
-                MediaFilter.SERIES -> put("objectTypes", JSONArray().put("SHOW"))
-                MediaFilter.ALL -> Unit
+            if (matchedByGenre.isNotEmpty()) {
+                result = matchedByGenre
             }
         }
-        fetchPopularTitles(
-            countryCode = countryCode,
-            limit = limit,
-            filterJson = filterObj
-        )
+        if (minImdbScore != null) {
+            result = result.filter { title ->
+                val score = title.imdbScore ?: return@filter false
+                score + 0.001 >= minImdbScore
+            }
+            if (sortByImdbWhenFiltered) {
+                result = result.sortedWith(
+                    compareByDescending<StreamingTitle> { it.imdbScore ?: 0.0 }
+                        .thenByDescending { it.imdbVotes ?: 0 }
+                )
+            }
+        }
+        return result.take(limit)
+    }
+
+    private fun resolvePackageCodes(
+        countryCode: String,
+        serviceFilter: LibraryServiceFilter
+    ): List<String> {
+        if (serviceFilter == LibraryServiceFilter.ALL) return emptyList()
+        val livePackages = getCountryPackagesCached(countryCode)
+        if (livePackages.isNotEmpty()) {
+            val matched = livePackages.filter { (shortName, clearName) ->
+                val lowerShort = shortName.lowercase(Locale.US)
+                val lowerClear = clearName.lowercase(Locale.US)
+                lowerShort in serviceFilter.packageCodes ||
+                    serviceFilter.matchTerms.any { term -> lowerClear.contains(term) }
+            }.map { it.first }.distinct()
+            if (matched.isNotEmpty()) {
+                return matched
+            }
+        }
+        return serviceFilter.packageCodes
+    }
+
+    private fun getCountryPackagesCached(countryCode: String): List<Pair<String, String>> {
+        val code = countryCode.uppercase(Locale.US)
+        countryPackagesCache[code]?.let { return it }
+        return try {
+            val payload = JSONObject().apply {
+                put("operationName", "GetPackages")
+                put(
+                    "variables",
+                    JSONObject().apply {
+                        put("country", code)
+                    }
+                )
+                put("query", COUNTRY_PACKAGES_QUERY)
+            }
+            val response = executeGraphQl(payload)
+            val arr = response.optJSONObject("data")?.optJSONArray("packages")
+            if (arr == null || arr.length() == 0) return emptyList()
+            val parsed = ArrayList<Pair<String, String>>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val shortName = obj.optString("shortName").trim().lowercase(Locale.US)
+                val clearName = obj.optString("clearName").trim()
+                if (shortName.isNotBlank() && clearName.isNotBlank()) {
+                    parsed.add(shortName to clearName)
+                }
+            }
+            if (parsed.isNotEmpty()) {
+                countryPackagesCache[code] = parsed
+            }
+            parsed
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to resolve live JustWatch packages for $code", e)
+            emptyList()
+        }
+    }
+
+    private fun fetchPopularTitlesWithGenreFallback(
+        countryCode: String,
+        limit: Int,
+        filterJson: JSONObject
+    ): List<StreamingTitle> {
+        return try {
+            fetchPopularTitles(
+                countryCode = countryCode,
+                limit = limit,
+                filterJson = filterJson
+            )
+        } catch (e: IOException) {
+            if (filterJson.has("genres")) {
+                Log.w(TAG, "Popular titles query with genres failed; retrying without genres filter", e)
+                val withoutGenres = JSONObject(filterJson.toString()).apply { remove("genres") }
+                fetchPopularTitles(
+                    countryCode = countryCode,
+                    limit = limit,
+                    filterJson = withoutGenres
+                )
+            } else {
+                throw e
+            }
+        }
     }
 
     private fun fetchPopularTitles(
@@ -103,7 +291,7 @@ class JustWatchClient(
         }
 
         val response = executeGraphQl(richWithOffersPayload)
-        val parsed = parseTitleEdges(response)
+        val parsed = parseTitleEdges(response, countryCode)
         if (parsed != null) return parsed
 
         // Fallback to rich query without package icon/offers if GraphQL schema varies
@@ -114,7 +302,7 @@ class JustWatchClient(
             put("query", RICH_TITLES_QUERY)
         }
         val richResponse = executeGraphQl(richPayload)
-        val richParsed = parseTitleEdges(richResponse)
+        val richParsed = parseTitleEdges(richResponse, countryCode)
         if (richParsed != null) return richParsed
 
         // Final fallback to minimal guaranteed fields
@@ -125,7 +313,7 @@ class JustWatchClient(
             put("query", MINIMAL_TITLES_QUERY)
         }
         val fallbackResponse = executeGraphQl(minimalPayload)
-        return parseTitleEdges(fallbackResponse)
+        return parseTitleEdges(fallbackResponse, countryCode)
             ?: throw IOException(extractGraphQlError(fallbackResponse) ?: "Unable to load titles from catalog.")
     }
 
@@ -160,6 +348,135 @@ class JustWatchClient(
                 fallbackPath = fallbackPath
             )
         }
+    }
+
+    suspend fun fetchSeriesSeasonAvailability(
+        nodeId: String,
+        countryCode: String,
+        fallbackPath: String?
+    ): SeriesSeasonReport = withContext(Dispatchers.IO) {
+        val normalizedCountry = countryCode.uppercase(Locale.US)
+        val primaryResponse = executeShowSeasonsQuery(
+            nodeId = nodeId,
+            countryCode = normalizedCountry,
+            includeIcon = true,
+            includeDetails = true
+        )
+        val primarySeasons = parseShowSeasons(primaryResponse, fallbackPath, normalizedCountry)
+        if (primarySeasons != null) {
+            return@withContext SeriesSeasonReport(
+                titleId = nodeId,
+                countryCode = normalizedCountry,
+                seasons = primarySeasons
+            )
+        }
+
+        Log.w(TAG, "Primary show seasons query returned null; retrying minimal seasons query")
+        val fallbackResponse = executeShowSeasonsQuery(
+            nodeId = nodeId,
+            countryCode = normalizedCountry,
+            includeIcon = false,
+            includeDetails = false
+        )
+        val fallbackSeasons = parseShowSeasons(fallbackResponse, fallbackPath, normalizedCountry)
+            ?: throw IOException(extractGraphQlError(fallbackResponse) ?: "Season availability unavailable for this series.")
+
+        SeriesSeasonReport(
+            titleId = nodeId,
+            countryCode = normalizedCountry,
+            seasons = fallbackSeasons
+        )
+    }
+
+    private fun executeShowSeasonsQuery(
+        nodeId: String,
+        countryCode: String,
+        includeIcon: Boolean,
+        includeDetails: Boolean
+    ): JSONObject {
+        val packageFields = if (includeIcon) {
+            "clearName\nshortName\nicon"
+        } else {
+            "clearName\nshortName"
+        }
+        val seasonContentFields = if (includeDetails) {
+            "seasonNumber\ntitle\noriginalReleaseYear\nepisodeCount"
+        } else {
+            "seasonNumber\noriginalReleaseYear"
+        }
+
+        val query = """
+            query GetShowSeasons(
+              ${'$'}nodeId: ID!,
+              ${'$'}country: Country!,
+              ${'$'}language: Language!
+            ) {
+              node(id: ${'$'}nodeId) {
+                ... on Show {
+                  seasons {
+                    id
+                    content(country: ${'$'}country, language: ${'$'}language) {
+                      $seasonContentFields
+                    }
+                    offers(country: ${'$'}country, platform: WEB) {
+                      monetizationType
+                      presentationType
+                      standardWebURL
+                      package {
+                        $packageFields
+                      }
+                    }
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+
+        val variables = JSONObject().apply {
+            put("nodeId", nodeId)
+            put("country", countryCode)
+            put("language", "en")
+        }
+        val payload = JSONObject().apply {
+            put("operationName", "GetShowSeasons")
+            put("variables", variables)
+            put("query", query)
+        }
+        return executeGraphQl(payload)
+    }
+
+    private fun parseShowSeasons(
+        response: JSONObject,
+        fallbackPath: String?,
+        countryCode: String
+    ): List<SeasonStreamingInfo>? {
+        val seasonsArray = response
+            .optJSONObject("data")
+            ?.optJSONObject("node")
+            ?.optJSONArray("seasons")
+            ?: return null
+
+        val parsed = ArrayList<SeasonStreamingInfo>(seasonsArray.length())
+        for (i in 0 until seasonsArray.length()) {
+            val seasonObj = seasonsArray.optJSONObject(i) ?: continue
+            val content = seasonObj.optJSONObject("content")
+            val seasonNumber = content?.optInt("seasonNumber", i + 1)?.takeIf { it > 0 } ?: (i + 1)
+            val seasonTitle = content?.optString("title")?.takeIf { it.isNotBlank() }
+            val releaseYear = content?.optInt("originalReleaseYear", 0)?.takeIf { it > 1900 }
+            val episodeCount = content?.optInt("episodeCount", 0)?.takeIf { it > 0 }
+            val offers = parseOffersArray(seasonObj.optJSONArray("offers"), fallbackPath, countryCode)
+
+            parsed.add(
+                SeasonStreamingInfo(
+                    seasonNumber = seasonNumber,
+                    title = seasonTitle,
+                    releaseYear = releaseYear,
+                    episodeCount = episodeCount,
+                    offers = offers
+                )
+            )
+        }
+        return parsed.sortedBy { it.seasonNumber }
     }
 
     private fun executeBatchOffersQuery(
@@ -221,7 +538,7 @@ class JustWatchClient(
         offers: JSONArray?,
         fallbackPath: String?
     ): CountryAvailability {
-        val parsedOffers = parseOffersArray(offers, fallbackPath)
+        val parsedOffers = parseOffersArray(offers, fallbackPath, country.code)
         if (parsedOffers.isEmpty()) {
             return CountryAvailability(country = country, isAvailable = false)
         }
@@ -236,7 +553,8 @@ class JustWatchClient(
 
     private fun parseOffersArray(
         offers: JSONArray?,
-        fallbackPath: String?
+        fallbackPath: String?,
+        countryCode: String = ""
     ): List<StreamingServiceOffer> {
         if (offers == null || offers.length() == 0) return emptyList()
 
@@ -305,6 +623,43 @@ class JustWatchClient(
             }
         }
 
+        // In India, reflect telecom OTT bundles (Airtel Xstream Play Premium & Tata Play Binge)
+        // whenever a title streams on one of their included Indian OTT partner platforms.
+        if (countryCode.equals("IN", ignoreCase = true) && byProvider.isNotEmpty()) {
+            if (!byProvider.containsKey("airtel_xstream")) {
+                val airtelPartner = byProvider.values.firstOrNull { offer ->
+                    offer.providerKey in AIRTEL_XSTREAM_PARTNER_KEYS
+                }
+                if (airtelPartner != null) {
+                    byProvider["airtel_xstream"] = StreamingServiceOffer(
+                        providerKey = "airtel_xstream",
+                        providerName = "Airtel Xstream",
+                        providerShortName = "axp",
+                        iconUrl = airtelPartner.iconUrl,
+                        accessType = OfferAccessType.SUBSCRIPTION,
+                        bestQuality = airtelPartner.bestQuality,
+                        watchUrl = airtelPartner.watchUrl
+                    )
+                }
+            }
+            if (!byProvider.containsKey("tata_play_binge")) {
+                val tataPartner = byProvider.values.firstOrNull { offer ->
+                    offer.providerKey in TATA_PLAY_BINGE_PARTNER_KEYS
+                }
+                if (tataPartner != null) {
+                    byProvider["tata_play_binge"] = StreamingServiceOffer(
+                        providerKey = "tata_play_binge",
+                        providerName = "Tata Play Binge",
+                        providerShortName = "tpl",
+                        iconUrl = tataPartner.iconUrl,
+                        accessType = OfferAccessType.SUBSCRIPTION,
+                        bestQuality = tataPartner.bestQuality,
+                        watchUrl = tataPartner.watchUrl
+                    )
+                }
+            }
+        }
+
         return byProvider.values.sortedWith(
             compareByDescending<StreamingServiceOffer> { it.accessType.priority }
                 .thenBy { providerPopularityRank(it.providerKey) }
@@ -322,8 +677,42 @@ class JustWatchClient(
                 "prime_video" to "Prime Video"
             shortName == "dnp" || lowerName == "disney plus" || lowerName == "disney+" ->
                 "disney_plus" to "Disney+"
-            shortName == "hsx" || lowerName.contains("hotstar") ->
+            shortName == "jhs" || lowerName.contains("jiohotstar") || lowerName.contains("jio hotstar") ->
+                "jiohotstar" to "JioHotstar"
+            shortName == "jio" || lowerName.contains("jiocinema") || lowerName.contains("jio cinema") ->
+                "jiocinema" to "JioCinema"
+            shortName == "hsx" || shortName == "hot" || lowerName.contains("hotstar") ->
                 "hotstar" to clearName
+            shortName in AIRTEL_SHORT_NAMES || lowerName.contains("airtel") || lowerName.contains("xstream") ->
+                "airtel_xstream" to "Airtel Xstream"
+            shortName in TATA_PLAY_SHORT_NAMES || lowerName.contains("tata play") || lowerName.contains("tata sky") ->
+                "tata_play_binge" to "Tata Play Binge"
+            shortName == "sny" || lowerName.contains("sonyliv") || lowerName.contains("sony liv") ->
+                "sonyliv" to "SonyLIV"
+            shortName == "z5" || lowerName.contains("zee5") || lowerName == "zee 5" ->
+                "zee5" to "ZEE5"
+            shortName == "lgp" || lowerName.contains("lionsgate") ->
+                "lionsgate_play" to "Lionsgate Play"
+            shortName == "snx" || lowerName.contains("sun nxt") ->
+                "sun_nxt" to "Sun NXT"
+            shortName == "hoi" || lowerName.contains("hoichoi") ->
+                "hoichoi" to "Hoichoi"
+            shortName == "aha" || lowerName == "aha" || lowerName.startsWith("aha ") ->
+                "aha" to "Aha"
+            shortName == "ern" || lowerName.contains("eros now") ->
+                "eros_now" to "Eros Now"
+            shortName == "shm" || lowerName.contains("shemaroo") ->
+                "shemaroome" to "ShemarooMe"
+            lowerName.contains("mx player") ->
+                "mx_player" to "MX Player"
+            lowerName.contains("chaupal") ->
+                "chaupal" to "Chaupal"
+            lowerName.contains("manorama") ->
+                "manoramamax" to "ManoramaMAX"
+            lowerName.contains("epic on") ->
+                "epicon" to "Epic On"
+            lowerName.contains("docubay") ->
+                "docubay" to "DocuBay"
             shortName == "atp" || lowerName == "apple tv plus" || lowerName == "apple tv+" ->
                 "apple_tv_plus" to "Apple TV+"
             shortName in MAX_SHORT_NAMES || lowerName == "max" || lowerName == "hbo max" ->
@@ -358,18 +747,26 @@ class JustWatchClient(
     private fun providerPopularityRank(providerKey: String): Int = when (providerKey) {
         "netflix" -> 1
         "prime_video" -> 2
-        "disney_plus" -> 3
+        "jiohotstar" -> 3
         "hotstar" -> 4
-        "max" -> 5
-        "apple_tv_plus" -> 6
-        "hulu" -> 7
-        "paramount_plus" -> 8
-        "peacock" -> 9
-        "crunchyroll" -> 10
+        "jiocinema" -> 5
+        "disney_plus" -> 6
+        "airtel_xstream" -> 7
+        "tata_play_binge" -> 8
+        "max" -> 9
+        "apple_tv_plus" -> 10
+        "sonyliv" -> 11
+        "zee5" -> 12
+        "lionsgate_play" -> 13
+        "hulu" -> 14
+        "paramount_plus" -> 15
+        "peacock" -> 16
+        "crunchyroll" -> 17
+        "sun_nxt", "aha", "hoichoi", "mx_player" -> 20
         else -> 50
     }
 
-    private fun parseTitleEdges(response: JSONObject): List<StreamingTitle>? {
+    private fun parseTitleEdges(response: JSONObject, countryCode: String = ""): List<StreamingTitle>? {
         val edges = response
             .optJSONObject("data")
             ?.optJSONObject("popularTitles")
@@ -410,7 +807,7 @@ class JustWatchClient(
             }
 
             val fullPath = content.optString("fullPath").takeIf { it.isNotBlank() }
-            val inlineOffers = parseOffersArray(node.optJSONArray("offers"), fullPath)
+            val inlineOffers = parseOffersArray(node.optJSONArray("offers"), fullPath, countryCode)
 
             results.add(
                 StreamingTitle(
@@ -500,6 +897,26 @@ class JustWatchClient(
         private val NETFLIX_SHORT_NAMES = setOf("nfx", "nfa", "nfk", "nf")
         private val PRIME_SHORT_NAMES = setOf("amp", "prv", "amz")
         private val MAX_SHORT_NAMES = setOf("mxx", "hbm", "hbo")
+        private val AIRTEL_SHORT_NAMES = setOf("axp", "axt", "air")
+        private val TATA_PLAY_SHORT_NAMES = setOf("tpl", "tpb", "tsb", "tpy")
+
+        private val AIRTEL_XSTREAM_PARTNER_KEYS = setOf(
+            "sonyliv", "zee5", "lionsgate_play", "hoichoi", "sun_nxt", "aha",
+            "eros_now", "shemaroome", "chaupal", "epicon", "docubay", "manoramamax", "mx_player"
+        )
+        private val TATA_PLAY_BINGE_PARTNER_KEYS = setOf(
+            "jiohotstar", "jiocinema", "hotstar", "sonyliv", "zee5", "lionsgate_play",
+            "apple_tv_plus", "sun_nxt", "aha", "hoichoi", "shemaroome", "chaupal", "mx_player"
+        )
+
+        private val COUNTRY_PACKAGES_QUERY = """
+            query GetPackages(${'$'}country: Country!) {
+              packages(country: ${'$'}country, platform: WEB) {
+                shortName
+                clearName
+              }
+            }
+        """.trimIndent()
 
         private val RICH_TITLES_WITH_OFFERS_QUERY = """
             query GetPopularTitles(

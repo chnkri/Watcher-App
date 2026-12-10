@@ -2,8 +2,8 @@ package com.example.ui.screens
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.net.Uri
 import android.widget.Toast
+import androidx.core.net.toUri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
@@ -45,9 +45,12 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PublicOff
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -64,7 +67,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -80,22 +86,29 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.model.AppDisplayPreferences
 import com.example.data.model.GlobalAvailabilityReport
+import com.example.data.model.MediaType
 import com.example.data.model.NetflixCountry
 import com.example.data.model.StreamingTitle
+import com.example.data.model.WatchlistItem
 import com.example.data.model.WorldRegion
 import com.example.ui.components.CountryAvailabilityRow
 import com.example.ui.components.ErrorStateCard
 import com.example.ui.components.ImdbRatingPill
 import com.example.ui.components.MediaTypeBadge
+import com.example.ui.components.NextWatchSection
+import com.example.ui.components.RateTitleDialog
 import com.example.ui.components.RatingsShowcaseCard
 import com.example.ui.components.RegionalCoverageCard
 import com.example.ui.components.RottenTomatoesPill
+import com.example.ui.components.SeriesSeasonsSection
 import com.example.ui.components.StreamingAppsFilterBar
 import com.example.ui.components.TitlePosterThumbnail
 import com.example.ui.components.luxuryHairlineBorder
 import com.example.ui.components.sPenHoverGlow
 import com.example.ui.viewmodel.AvailabilityUiState
+import com.example.ui.viewmodel.NextWatchUiState
 import com.example.ui.viewmodel.TitleDetailState
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -103,11 +116,24 @@ import com.example.ui.viewmodel.TitleDetailState
 fun TitleDetailScreen(
     state: TitleDetailState,
     homeCountry: NetflixCountry,
+    displayPreferences: AppDisplayPreferences,
+    nextWatchState: NextWatchUiState,
+    savedTitleIds: Set<String>,
     isInWatchlist: Boolean,
     isAlertEnabled: Boolean,
+    isWatched: Boolean,
+    userRating: Double?,
     onToggleWatchlist: (StreamingTitle, List<String>, Boolean) -> Unit,
     onToggleAlert: () -> Unit,
+    onSaveWatchedAndRating: (StreamingTitle, List<String>, Boolean, Boolean, Double?) -> Unit,
     onSyncLoadedAvailability: (String, List<String>) -> Unit,
+    onEnsureNextWatch: (StreamingTitle, Double?) -> Unit,
+    onRefreshNextWatch: (StreamingTitle, Double?) -> Unit,
+    onNextWatchTitleClick: (StreamingTitle) -> Unit,
+    onSaveNextWatchTitle: (StreamingTitle) -> Unit,
+    onOpenDisplaySettings: () -> Unit,
+    onSeasonCountrySelected: (String) -> Unit,
+    onRetrySeasons: () -> Unit,
     onBackClick: () -> Unit,
     onProviderSelected: (String?) -> Unit,
     onRegionSelected: (WorldRegion) -> Unit,
@@ -118,6 +144,7 @@ fun TitleDetailScreen(
 ) {
     val context = LocalContext.current
     val title = state.title
+    var showRateDialog by remember { mutableStateOf(false) }
 
     if (title == null) {
         Box(
@@ -137,7 +164,7 @@ fun TitleDetailScreen(
 
     val openWatchUrl: (String) -> Unit = { url ->
         try {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            val intent = Intent(Intent.ACTION_VIEW, url.toUri())
             context.startActivity(intent)
         } catch (_: ActivityNotFoundException) {
             Toast.makeText(context, "No browser app found to open link.", Toast.LENGTH_SHORT).show()
@@ -157,6 +184,12 @@ fun TitleDetailScreen(
                 title.id,
                 loaded.report.availableCountries.map { it.country.code }
             )
+        }
+    }
+
+    LaunchedEffect(title.id, isWatched, displayPreferences.showNextWatchSuggestions) {
+        if (isWatched && displayPreferences.showNextWatchSuggestions) {
+            onEnsureNextWatch(title, userRating)
         }
     }
 
@@ -240,7 +273,8 @@ fun TitleDetailScreen(
                 TitleHeroSection(
                     title = title,
                     onBackClick = onBackClick,
-                    onRefreshClick = onRetryScan
+                    onRefreshClick = onRetryScan,
+                    onOpenDisplaySettings = onOpenDisplaySettings
                 )
             }
 
@@ -350,11 +384,147 @@ fun TitleDetailScreen(
                 }
             }
 
+            // Watched Check-off + Personal 1-10 Rating Bar
+            item(key = "watched_and_rating_bar") {
+                val loadedCodes = activeReport?.availableCountries?.map { it.country.code }.orEmpty()
+                val hasScanned = state.availabilityState is AvailabilityUiState.Loaded
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            if (!isWatched) {
+                                onSaveWatchedAndRating(title, loadedCodes, hasScanned, true, userRating)
+                                showRateDialog = true
+                            } else {
+                                onSaveWatchedAndRating(title, loadedCodes, hasScanned, false, userRating)
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("detail_watched_toggle"),
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (isWatched) {
+                                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.7f)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            }
+                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (isWatched) {
+                                MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.35f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerLow
+                            },
+                            contentColor = if (isWatched) {
+                                MaterialTheme.colorScheme.onTertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    ) {
+                        Icon(
+                            imageVector = if (isWatched) {
+                                Icons.Rounded.CheckCircle
+                            } else {
+                                Icons.Rounded.RadioButtonUnchecked
+                            },
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(
+                                if (isWatched) R.string.detail_watched_checked else R.string.detail_mark_watched_cta
+                            ),
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = { showRateDialog = true },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("detail_rate_button"),
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (userRating != null) {
+                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.72f)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            }
+                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (userRating != null) {
+                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerLow
+                            },
+                            contentColor = if (userRating != null) {
+                                MaterialTheme.colorScheme.secondary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Star,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = userRating?.let {
+                                stringResource(
+                                    R.string.detail_your_rating_value,
+                                    WatchlistItem.formatStarRating(it)
+                                )
+                            } ?: stringResource(R.string.detail_your_rating_cta),
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            // Suggested Next Watch (shown automatically for watched/completed titles when enabled)
+            if (isWatched && displayPreferences.showNextWatchSuggestions) {
+                item(key = "detail_next_watch") {
+                    val scopedState = when (nextWatchState) {
+                        is NextWatchUiState.Loading -> if (nextWatchState.sourceTitleId == title.id) nextWatchState else NextWatchUiState.Loading(title.id, title.title)
+                        is NextWatchUiState.Success -> if (nextWatchState.sourceTitleId == title.id) nextWatchState else NextWatchUiState.Loading(title.id, title.title)
+                        is NextWatchUiState.Error -> if (nextWatchState.sourceTitleId == title.id) nextWatchState else NextWatchUiState.Loading(title.id, title.title)
+                        NextWatchUiState.Idle -> NextWatchUiState.Loading(title.id, title.title)
+                    }
+                    NextWatchSection(
+                        state = scopedState,
+                        selectedSourceName = title.title,
+                        savedTitleIds = savedTitleIds,
+                        onRefresh = { onRefreshNextWatch(title, userRating) },
+                        onPickClick = onNextWatchTitleClick,
+                        onSavePick = onSaveNextWatchTitle,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                }
+            }
+
             // IMDb & Rotten Tomatoes Critic + Audience Ratings Showcase
-            if (title.imdbScore != null ||
-                title.rottenTomatoesScore != null ||
-                title.rottenTomatoesAudienceScore != null ||
-                state.isLoadingRottenTomatoes
+            if (displayPreferences.showCriticRatings && (
+                title.imdbScore != null ||
+                    title.rottenTomatoesScore != null ||
+                    title.rottenTomatoesAudienceScore != null ||
+                    state.isLoadingRottenTomatoes
+                )
             ) {
                 item(key = "ratings_showcase") {
                     RatingsShowcaseCard(
@@ -456,6 +626,22 @@ fun TitleDetailScreen(
                             modifier = Modifier.padding(horizontal = 16.dp)
                         )
                     }
+                }
+            }
+
+            // Series Season-by-Season Streaming Platform Breakdown
+            if (title.mediaType == MediaType.SERIES && displayPreferences.showSeriesSeasons) {
+                item(key = "series_seasons_breakdown") {
+                    SeriesSeasonsSection(
+                        seasonsState = state.seasonsState,
+                        selectedCountryCode = state.selectedSeasonCountryCode,
+                        homeCountry = homeCountry,
+                        availableCountries = activeReport?.availableCountries?.map { it.country }.orEmpty(),
+                        onCountrySelected = onSeasonCountrySelected,
+                        onWatchClick = openWatchUrl,
+                        onRetry = onRetrySeasons,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
                 }
             }
 
@@ -714,13 +900,28 @@ fun TitleDetailScreen(
             }
         }
     }
+
+    if (showRateDialog) {
+        val loadedCodes = activeReport?.availableCountries?.map { it.country.code }.orEmpty()
+        val hasScanned = state.availabilityState is AvailabilityUiState.Loaded
+        RateTitleDialog(
+            titleName = title.title,
+            initialRating = userRating,
+            initialWatched = isWatched,
+            onSave = { rating, watched ->
+                onSaveWatchedAndRating(title, loadedCodes, hasScanned, watched, rating)
+            },
+            onDismiss = { showRateDialog = false }
+        )
+    }
 }
 
 @Composable
 private fun TitleHeroSection(
     title: StreamingTitle,
     onBackClick: () -> Unit,
-    onRefreshClick: () -> Unit
+    onRefreshClick: () -> Unit,
+    onOpenDisplaySettings: () -> Unit
 ) {
     Box(
         modifier = Modifier
@@ -785,23 +986,45 @@ private fun TitleHeroSection(
                     }
                 }
 
-                Surface(
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.72f),
-                    border = luxuryHairlineBorder(highlighted = true),
-                    modifier = Modifier.sPenHoverGlow(shape = CircleShape)
-                ) {
-                    IconButton(
-                        onClick = onRefreshClick,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("detail_refresh_button")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.72f),
+                        border = luxuryHairlineBorder(),
+                        modifier = Modifier.sPenHoverGlow(shape = CircleShape)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = stringResource(R.string.error_retry),
-                            tint = MaterialTheme.colorScheme.secondary
-                        )
+                        IconButton(
+                            onClick = onOpenDisplaySettings,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("detail_display_settings_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = stringResource(R.string.display_settings_cd),
+                                tint = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.72f),
+                        border = luxuryHairlineBorder(highlighted = true),
+                        modifier = Modifier.sPenHoverGlow(shape = CircleShape)
+                    ) {
+                        IconButton(
+                            onClick = onRefreshClick,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("detail_refresh_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = stringResource(R.string.error_retry),
+                                tint = MaterialTheme.colorScheme.secondary
+                            )
+                        }
                     }
                 }
             }

@@ -65,7 +65,11 @@ class WatchlistAlertWorker(
 
                 val latestCodes = report.availableCountries.map { it.country.code }.sorted()
                 val previousSet = item.availableCountryCodes.toSet()
-                val discoveredNew = latestCodes.filter { it !in previousSet }
+                val discoveredNew = if (item.lastCheckedAt != null) {
+                    latestCodes.filter { it !in previousSet }
+                } else {
+                    emptyList()
+                }
                 val combinedNew = (item.newlyAvailableCountryCodes + discoveredNew)
                     .filter { it in latestCodes }
                     .distinct()

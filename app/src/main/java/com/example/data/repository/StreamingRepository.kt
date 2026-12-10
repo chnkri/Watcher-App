@@ -7,6 +7,7 @@ import com.example.data.model.LibraryServiceFilter
 import com.example.data.model.MediaFilter
 import com.example.data.model.NetflixCountryCatalog
 import com.example.data.model.RottenTomatoesRating
+import com.example.data.model.SeriesSeasonReport
 import com.example.data.model.StreamingTitle
 import com.example.data.remote.JustWatchClient
 import com.example.data.remote.RottenTomatoesClient
@@ -24,16 +25,57 @@ class StreamingRepository(
     private val rottenTomatoesClient: RottenTomatoesClient = sharedRottenTomatoesClient
 ) {
     private val availabilityCache = ConcurrentHashMap<String, GlobalAvailabilityReport>()
+    private val seasonAvailabilityCache = ConcurrentHashMap<String, SeriesSeasonReport>()
+
+    suspend fun getSeriesSeasonAvailability(
+        title: StreamingTitle,
+        countryCode: String,
+        forceRefresh: Boolean = false
+    ): SeriesSeasonReport {
+        val key = "${title.id}_${countryCode.uppercase()}"
+        if (!forceRefresh) {
+            seasonAvailabilityCache[key]?.let { return it }
+        }
+        val report = client.fetchSeriesSeasonAvailability(
+            nodeId = title.id,
+            countryCode = countryCode,
+            fallbackPath = title.justWatchPath
+        )
+        seasonAvailabilityCache[key] = report
+        return report
+    }
 
     suspend fun searchTitles(
         query: String,
         countryCode: String,
-        filter: MediaFilter
+        filter: MediaFilter,
+        genre: com.example.data.model.DiscoveryGenre = com.example.data.model.DiscoveryGenre.ALL,
+        minImdbScore: Double? = null,
+        serviceFilter: LibraryServiceFilter = LibraryServiceFilter.ALL
     ): List<StreamingTitle> {
         return client.searchTitles(
             query = query,
             countryCode = countryCode,
-            filter = filter
+            filter = filter,
+            genre = genre,
+            minImdbScore = minImdbScore,
+            serviceFilter = serviceFilter
+        ).map { applyCachedRottenTomatoes(it) }
+    }
+
+    suspend fun discoverTitles(
+        countryCode: String,
+        filter: MediaFilter,
+        genre: com.example.data.model.DiscoveryGenre = com.example.data.model.DiscoveryGenre.ALL,
+        minImdbScore: Double? = null,
+        serviceFilter: LibraryServiceFilter = LibraryServiceFilter.ALL
+    ): List<StreamingTitle> {
+        return client.discoverTitles(
+            countryCode = countryCode,
+            filter = filter,
+            genre = genre,
+            minImdbScore = minImdbScore,
+            serviceFilter = serviceFilter
         ).map { applyCachedRottenTomatoes(it) }
     }
 

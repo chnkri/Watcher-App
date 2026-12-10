@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -69,6 +70,7 @@ fun CountriesScreen(
     onMediaFilterChanged: (MediaFilter) -> Unit,
     onServiceFilterChanged: (LibraryServiceFilter) -> Unit,
     onOpenHomeRegionPicker: () -> Unit,
+    onOpenDisplaySettings: () -> Unit,
     onTitleClick: (StreamingTitle) -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier
@@ -140,6 +142,18 @@ fun CountriesScreen(
                                 text = stringResource(R.string.libraries_header),
                                 style = MaterialTheme.typography.headlineMedium,
                                 color = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenDisplaySettings,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("libraries_display_settings_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = stringResource(R.string.display_settings_cd),
+                                tint = MaterialTheme.colorScheme.secondary
                             )
                         }
                     }
@@ -322,12 +336,15 @@ fun CountriesScreen(
                         )
                     }
 
+                    val orderedServices = remember(state.selectedCountry.code) {
+                        LibraryServiceFilter.orderedForCountry(state.selectedCountry.code)
+                    }
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.testTag("library_service_filter_row")
                     ) {
-                        items(LibraryServiceFilter.entries, key = { it.name }) { service ->
+                        items(orderedServices, key = { it.name }) { service ->
                             val isSelected = service == state.serviceFilter
                             FilterChip(
                                 selected = isSelected,

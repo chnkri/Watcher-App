@@ -28,13 +28,17 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SearchOff
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -45,6 +49,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,6 +68,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.model.AppDisplayPreferences
+import com.example.data.model.DiscoveryGenre
+import com.example.data.model.LibraryServiceFilter
 import com.example.data.model.MediaFilter
 import com.example.data.model.NetflixCountry
 import com.example.data.model.StreamingTitle
@@ -72,18 +83,27 @@ import com.example.ui.components.luxuryHairlineBorder
 import com.example.ui.components.sPenHoverGlow
 import com.example.ui.viewmodel.SearchTabState
 import com.example.ui.viewmodel.TitlesUiState
+import java.util.Locale
+
+private val MIN_IMDB_RATING_OPTIONS = listOf<Double?>(null, 6.5, 7.0, 7.5, 8.0, 8.5)
 
 @Composable
 fun SearchScreen(
     state: SearchTabState,
     homeCountry: NetflixCountry,
     recentSearches: List<String>,
+    displayPreferences: AppDisplayPreferences,
     onQueryChanged: (String) -> Unit,
     onSearchSubmitted: (String?) -> Unit,
     onClearSearch: () -> Unit,
     onMediaFilterChanged: (MediaFilter) -> Unit,
+    onGenreChanged: (DiscoveryGenre) -> Unit,
+    onMinRatingChanged: (Double?) -> Unit,
+    onServiceChanged: (LibraryServiceFilter) -> Unit,
+    onClearDiscoveryFilters: () -> Unit,
     onClearRecentSearches: () -> Unit,
     onOpenHomeRegionPicker: () -> Unit,
+    onOpenDisplaySettings: () -> Unit,
     onTitleClick: (StreamingTitle) -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier
@@ -113,7 +133,8 @@ fun SearchScreen(
             item(key = "hero_header") {
                 AtlasHeroHeader(
                     homeCountry = homeCountry,
-                    onOpenHomeRegionPicker = onOpenHomeRegionPicker
+                    onOpenHomeRegionPicker = onOpenHomeRegionPicker,
+                    onOpenDisplaySettings = onOpenDisplaySettings
                 )
             }
 
@@ -185,6 +206,23 @@ fun SearchScreen(
                         selected = state.mediaFilter,
                         onSelected = onMediaFilterChanged,
                         testTagPrefix = "search_filter"
+                    )
+                }
+            }
+
+            // Optional Compact Discovery Filter Pills (Genre, Min IMDb Rating, Streaming App)
+            if (displayPreferences.showDiscoveryFilters) {
+                item(key = "discovery_filters_bar") {
+                    DiscoveryFiltersStrip(
+                        selectedGenre = state.selectedGenre,
+                        minImdbScore = state.minImdbScore,
+                        selectedService = state.selectedService,
+                        homeCountryCode = homeCountry.code,
+                        hasActiveFilters = state.hasActiveDiscoveryFilters,
+                        onGenreChanged = onGenreChanged,
+                        onMinRatingChanged = onMinRatingChanged,
+                        onServiceChanged = onServiceChanged,
+                        onClearFilters = onClearDiscoveryFilters
                     )
                 }
             }
@@ -341,7 +379,11 @@ fun SearchScreen(
                                 modifier = Modifier.size(22.dp)
                             )
                             Text(
-                                text = "${stringResource(R.string.trending_title)} ${homeCountry.flag}",
+                                text = if (state.hasActiveDiscoveryFilters) {
+                                    "${stringResource(R.string.discover_recommendations_header)} ${homeCountry.flag}"
+                                } else {
+                                    "${stringResource(R.string.trending_title)} ${homeCountry.flag}"
+                                },
                                 style = MaterialTheme.typography.titleLarge,
                                 color = MaterialTheme.colorScheme.onBackground
                             )
@@ -382,26 +424,34 @@ fun SearchScreen(
                     }
 
                     is TitlesUiState.Success -> {
-                        val rows = trendingState.titles.chunked(gridColumns)
-                        items(
-                            items = rows,
-                            key = { row -> row.joinToString("_") { it.id } }
-                        ) { rowItems ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(14.dp)
-                            ) {
-                                rowItems.forEach { title ->
-                                    TitlePosterGridCard(
-                                        title = title,
-                                        onClick = { onTitleClick(title) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                repeat(gridColumns - rowItems.size) {
-                                    Spacer(modifier = Modifier.weight(1f))
+                        if (trendingState.titles.isEmpty()) {
+                            item(key = "discover_empty") {
+                                EmptySearchState(
+                                    modifier = Modifier.padding(horizontal = 16.dp)
+                                )
+                            }
+                        } else {
+                            val rows = trendingState.titles.chunked(gridColumns)
+                            items(
+                                items = rows,
+                                key = { row -> row.joinToString("_") { it.id } }
+                            ) { rowItems ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    rowItems.forEach { title ->
+                                        TitlePosterGridCard(
+                                            title = title,
+                                            onClick = { onTitleClick(title) },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    repeat(gridColumns - rowItems.size) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
                                 }
                             }
                         }
@@ -413,9 +463,207 @@ fun SearchScreen(
 }
 
 @Composable
+private fun DiscoveryFiltersStrip(
+    selectedGenre: DiscoveryGenre,
+    minImdbScore: Double?,
+    selectedService: LibraryServiceFilter,
+    homeCountryCode: String,
+    hasActiveFilters: Boolean,
+    onGenreChanged: (DiscoveryGenre) -> Unit,
+    onMinRatingChanged: (Double?) -> Unit,
+    onServiceChanged: (LibraryServiceFilter) -> Unit,
+    onClearFilters: () -> Unit
+) {
+    var genreMenuExpanded by remember { mutableStateOf(false) }
+    var ratingMenuExpanded by remember { mutableStateOf(false) }
+    var serviceMenuExpanded by remember { mutableStateOf(false) }
+    val orderedServices = remember(homeCountryCode) {
+        LibraryServiceFilter.orderedForCountry(homeCountryCode)
+    }
+
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.testTag("search_discovery_filters_row")
+    ) {
+        item(key = "filter_genre") {
+            Box {
+                CompactFilterDropdownPill(
+                    label = selectedGenre.label,
+                    active = selectedGenre != DiscoveryGenre.ALL,
+                    onClick = { genreMenuExpanded = true },
+                    testTagName = "search_genre_dropdown"
+                )
+                DropdownMenu(
+                    expanded = genreMenuExpanded,
+                    onDismissRequest = { genreMenuExpanded = false },
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                ) {
+                    DiscoveryGenre.entries.forEach { genre ->
+                        DropdownMenuItem(
+                            text = { Text(text = genre.label) },
+                            onClick = {
+                                genreMenuExpanded = false
+                                onGenreChanged(genre)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        item(key = "filter_rating") {
+            val ratingLabel = if (minImdbScore == null) {
+                stringResource(R.string.discover_any_rating)
+            } else {
+                stringResource(
+                    R.string.discover_rating_format,
+                    String.format(Locale.US, "%.1f", minImdbScore)
+                )
+            }
+            Box {
+                CompactFilterDropdownPill(
+                    label = ratingLabel,
+                    active = minImdbScore != null,
+                    onClick = { ratingMenuExpanded = true },
+                    testTagName = "search_rating_dropdown"
+                )
+                DropdownMenu(
+                    expanded = ratingMenuExpanded,
+                    onDismissRequest = { ratingMenuExpanded = false },
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                ) {
+                    MIN_IMDB_RATING_OPTIONS.forEach { score ->
+                        val itemText = if (score == null) {
+                            stringResource(R.string.discover_any_rating)
+                        } else {
+                            stringResource(
+                                R.string.discover_rating_format,
+                                String.format(Locale.US, "%.1f", score)
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text(text = itemText) },
+                            onClick = {
+                                ratingMenuExpanded = false
+                                onMinRatingChanged(score)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        item(key = "filter_service") {
+            Box {
+                CompactFilterDropdownPill(
+                    label = selectedService.label,
+                    active = selectedService != LibraryServiceFilter.ALL,
+                    onClick = { serviceMenuExpanded = true },
+                    testTagName = "search_service_dropdown"
+                )
+                DropdownMenu(
+                    expanded = serviceMenuExpanded,
+                    onDismissRequest = { serviceMenuExpanded = false },
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                ) {
+                    orderedServices.forEach { service ->
+                        DropdownMenuItem(
+                            text = { Text(text = service.label) },
+                            onClick = {
+                                serviceMenuExpanded = false
+                                onServiceChanged(service)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        if (hasActiveFilters) {
+            item(key = "filter_reset") {
+                TextButton(
+                    onClick = onClearFilters,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("search_reset_discovery_filters")
+                ) {
+                    Text(
+                        text = stringResource(R.string.discover_reset_filters),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactFilterDropdownPill(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    testTagName: String
+) {
+    val shape = RoundedCornerShape(12.dp)
+    Surface(
+        modifier = Modifier
+            .clip(shape)
+            .clickable(onClick = onClick)
+            .minimumInteractiveComponentSize()
+            .testTag(testTagName),
+        shape = shape,
+        color = if (active) {
+            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.52f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        border = BorderStroke(
+            width = if (active) 0.9.dp else 0.75.dp,
+            color = if (active) {
+                MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            }
+        )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (active) {
+                    MaterialTheme.colorScheme.secondary
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Icon(
+                imageVector = Icons.Rounded.ExpandMore,
+                contentDescription = null,
+                tint = if (active) {
+                    MaterialTheme.colorScheme.secondary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun AtlasHeroHeader(
     homeCountry: NetflixCountry,
-    onOpenHomeRegionPicker: () -> Unit
+    onOpenHomeRegionPicker: () -> Unit,
+    onOpenDisplaySettings: () -> Unit
 ) {
     Box(
         modifier = Modifier
@@ -483,30 +731,60 @@ private fun AtlasHeroHeader(
                     )
                 }
 
-                // Home Country Quick Selector Chip
-                val chipShape = RoundedCornerShape(14.dp)
-                Surface(
-                    modifier = Modifier
-                        .sPenHoverGlow(shape = chipShape)
-                        .clip(chipShape)
-                        .clickable(onClick = onOpenHomeRegionPicker)
-                        .minimumInteractiveComponentSize()
-                        .testTag("home_region_chip"),
-                    shape = chipShape,
-                    color = Color.Black.copy(alpha = 0.72f),
-                    border = luxuryHairlineBorder(highlighted = true)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    val tuneShape = RoundedCornerShape(14.dp)
+                    Surface(
+                        modifier = Modifier
+                            .sPenHoverGlow(shape = tuneShape)
+                            .clip(tuneShape)
+                            .clickable(onClick = onOpenDisplaySettings)
+                            .minimumInteractiveComponentSize()
+                            .testTag("search_display_settings_button"),
+                        shape = tuneShape,
+                        color = Color.Black.copy(alpha = 0.72f),
+                        border = luxuryHairlineBorder()
                     ) {
-                        Text(text = homeCountry.flag, fontSize = 15.sp)
-                        Text(
-                            text = homeCountry.code,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
+                        Box(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = stringResource(R.string.display_settings_cd),
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    // Home Country Quick Selector Chip
+                    val chipShape = RoundedCornerShape(14.dp)
+                    Surface(
+                        modifier = Modifier
+                            .sPenHoverGlow(shape = chipShape)
+                            .clip(chipShape)
+                            .clickable(onClick = onOpenHomeRegionPicker)
+                            .minimumInteractiveComponentSize()
+                            .testTag("home_region_chip"),
+                        shape = chipShape,
+                        color = Color.Black.copy(alpha = 0.72f),
+                        border = luxuryHairlineBorder(highlighted = true)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(text = homeCountry.flag, fontSize = 15.sp)
+                            Text(
+                                text = homeCountry.code,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
                     }
                 }
             }

@@ -3,6 +3,7 @@ package com.example.data.remote
 import android.util.Log
 import com.example.data.model.MediaType
 import com.example.data.model.RottenTomatoesRating
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -91,6 +92,8 @@ class RottenTomatoesClient(
                     includesDeepScorecard = includeDeepScorecard || (finalRating?.audiencePercent != null)
                 )
                 finalRating
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(RT_TAG, "Failed to fetch Rotten Tomatoes rating for '$title'", e)
                 null
