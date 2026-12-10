@@ -49,7 +49,7 @@ class JustWatchClient(
     ): List<StreamingTitle> = withContext(Dispatchers.IO) {
         val normalizedCountry = countryCode.uppercase(Locale.US)
         val hasClientRefinement = minImdbScore != null || genre != DiscoveryGenre.ALL
-        val fetchLimit = if (hasClientRefinement) maxOf(limit, 48) else limit
+        val fetchLimit = if (hasClientRefinement) maxOf(limit, 72) else limit
         val resolvedPackages = if (serviceFilter != LibraryServiceFilter.ALL) {
             resolvePackageCodes(normalizedCountry, serviceFilter)
         } else {
@@ -60,11 +60,12 @@ class JustWatchClient(
             searchQuery = query.trim().takeIf { it.isNotBlank() },
             filter = filter,
             genre = genre,
+            minImdbScore = minImdbScore,
             packageCodes = resolvedPackages,
             includeStreamingDefaultMonetization = query.isBlank() && resolvedPackages.isEmpty()
         )
 
-        val rawResults = fetchPopularTitlesWithGenreFallback(
+        val rawResults = fetchPopularTitlesWithFilterFallback(
             countryCode = normalizedCountry,
             limit = fetchLimit,
             filterJson = filterObj
@@ -88,7 +89,7 @@ class JustWatchClient(
     ): List<StreamingTitle> = withContext(Dispatchers.IO) {
         val normalizedCountry = countryCode.uppercase(Locale.US)
         val hasRatingFilter = minImdbScore != null
-        val fetchLimit = if (hasRatingFilter || genre != DiscoveryGenre.ALL) maxOf(limit, 54) else limit
+        val fetchLimit = if (hasRatingFilter || genre != DiscoveryGenre.ALL) maxOf(limit, 72) else limit
         val resolvedPackages = if (serviceFilter != LibraryServiceFilter.ALL) {
             resolvePackageCodes(normalizedCountry, serviceFilter)
         } else {
@@ -99,11 +100,12 @@ class JustWatchClient(
             searchQuery = null,
             filter = filter,
             genre = genre,
+            minImdbScore = minImdbScore,
             packageCodes = resolvedPackages,
             includeStreamingDefaultMonetization = resolvedPackages.isEmpty()
         )
 
-        val rawResults = fetchPopularTitlesWithGenreFallback(
+        val rawResults = fetchPopularTitlesWithFilterFallback(
             countryCode = normalizedCountry,
             limit = fetchLimit,
             filterJson = filterObj
@@ -131,10 +133,92 @@ class JustWatchClient(
         limit = limit
     )
 
+    suspend fun fetchTitleWatchDurationMinutes(
+        nodeId: String,
+        mediaType: MediaType
+    ): Int? = withContext(Dispatchers.IO) {
+        if (nodeId.isBlank()) return@withContext null
+        try {
+            val isSeries = mediaType == MediaType.SERIES
+            val query = if (isSeries) {
+                """
+                query GetShowWatchDuration(${'$'}nodeId: ID!) {
+                  node(id: ${'$'}nodeId) {
+                    ... on Show {
+                      content(country: US, language: en) {
+                        runtime
+                      }
+                      seasons {
+                        content(country: US, language: en) {
+                          episodeCount
+                        }
+                      }
+                    }
+                  }
+                }
+                """.trimIndent()
+            } else {
+                """
+                query GetMovieRuntime(${'$'}nodeId: ID!) {
+                  node(id: ${'$'}nodeId) {
+                    ... on Movie {
+                      content(country: US, language: en) {
+                        runtime
+                      }
+                    }
+                  }
+                }
+                """.trimIndent()
+            }
+            val payload = JSONObject().apply {
+                put("operationName", if (isSeries) "GetShowWatchDuration" else "GetMovieRuntime")
+                put("variables", JSONObject().put("nodeId", nodeId))
+                put("query", query)
+            }
+            val response = executeGraphQl(payload)
+            val node = response.optJSONObject("data")?.optJSONObject("node") ?: return@withContext null
+            val contentRuntime = node
+                .optJSONObject("content")
+                ?.optInt("runtime", 0)
+                ?.takeIf { it > 0 }
+
+            if (!isSeries) {
+                return@withContext contentRuntime?.takeIf { it in 15..600 }
+            }
+
+            val episodeRuntime = contentRuntime?.takeIf { it in 10..180 } ?: 45
+            val seasonsArray = node.optJSONArray("seasons")
+            if (seasonsArray != null && seasonsArray.length() > 0) {
+                var totalEpisodes = 0
+                for (i in 0 until seasonsArray.length()) {
+                    val seasonContent = seasonsArray.optJSONObject(i)?.optJSONObject("content")
+                    val epCount = seasonContent?.optInt("episodeCount", 0)?.takeIf { it in 1..200 } ?: 8
+                    totalEpisodes += epCount
+                }
+                if (totalEpisodes > 0) {
+                    return@withContext (totalEpisodes * episodeRuntime).coerceIn(20, 60_000)
+                }
+            }
+
+            if (contentRuntime != null && contentRuntime in 10..180) {
+                (contentRuntime * 10).coerceIn(20, 60_000)
+            } else {
+                null
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to fetch watch duration for $nodeId", e)
+            null
+        }
+    }
+
+
     private fun buildTitleFilterJson(
         searchQuery: String?,
         filter: MediaFilter,
         genre: DiscoveryGenre,
+        minImdbScore: Double?,
         packageCodes: List<String>,
         includeStreamingDefaultMonetization: Boolean
     ): JSONObject = JSONObject().apply {
@@ -152,6 +236,14 @@ class JustWatchClient(
         genre.justWatchCode?.let { code ->
             put("genres", JSONArray().put(code))
         }
+        if (minImdbScore != null && minImdbScore > 0.0) {
+            put(
+                "imdbScore",
+                JSONObject().apply {
+                    put("min", minImdbScore)
+                }
+            )
+        }
         when (filter) {
             MediaFilter.MOVIES -> put("objectTypes", JSONArray().put("MOVIE"))
             MediaFilter.SERIES -> put("objectTypes", JSONArray().put("SHOW"))
@@ -168,11 +260,11 @@ class JustWatchClient(
     ): List<StreamingTitle> {
         var result = titles
         if (genre != DiscoveryGenre.ALL) {
-            val matchedByGenre = result.filter { title ->
-                title.genres.isEmpty() || genre.matchesGenres(title.genres)
-            }
-            if (matchedByGenre.isNotEmpty()) {
-                result = matchedByGenre
+            val hasGenreMetadata = result.any { it.genres.isNotEmpty() }
+            if (hasGenreMetadata) {
+                result = result.filter { title ->
+                    title.genres.isEmpty() || genre.matchesGenres(title.genres)
+                }
             }
         }
         if (minImdbScore != null) {
@@ -246,7 +338,7 @@ class JustWatchClient(
         }
     }
 
-    private fun fetchPopularTitlesWithGenreFallback(
+    private fun fetchPopularTitlesWithFilterFallback(
         countryCode: String,
         limit: Int,
         filterJson: JSONObject
@@ -258,13 +350,27 @@ class JustWatchClient(
                 filterJson = filterJson
             )
         } catch (e: IOException) {
-            if (filterJson.has("genres")) {
+            var currentFilter = JSONObject(filterJson.toString())
+            if (currentFilter.has("imdbScore")) {
+                Log.w(TAG, "Popular titles query with imdbScore failed; retrying with client-side rating filter", e)
+                currentFilter.remove("imdbScore")
+                try {
+                    return fetchPopularTitles(
+                        countryCode = countryCode,
+                        limit = maxOf(limit, 80),
+                        filterJson = currentFilter
+                    )
+                } catch (retryError: IOException) {
+                    if (!currentFilter.has("genres")) throw retryError
+                }
+            }
+            if (currentFilter.has("genres")) {
                 Log.w(TAG, "Popular titles query with genres failed; retrying without genres filter", e)
-                val withoutGenres = JSONObject(filterJson.toString()).apply { remove("genres") }
+                currentFilter = JSONObject(currentFilter.toString()).apply { remove("genres") }
                 fetchPopularTitles(
                     countryCode = countryCode,
-                    limit = limit,
-                    filterJson = withoutGenres
+                    limit = maxOf(limit, 80),
+                    filterJson = currentFilter
                 )
             } else {
                 throw e

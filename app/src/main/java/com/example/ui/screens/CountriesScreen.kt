@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -44,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -52,6 +54,7 @@ import com.example.data.model.MediaFilter
 import com.example.data.model.NetflixCountry
 import com.example.data.model.NetflixCountryCatalog
 import com.example.data.model.StreamingTitle
+import com.example.data.model.WatchlistItem
 import com.example.ui.components.ErrorStateCard
 import com.example.ui.components.MediaFilterRow
 import com.example.ui.components.TitleListSkeleton
@@ -65,6 +68,7 @@ import com.example.ui.viewmodel.TitlesUiState
 fun CountriesScreen(
     state: LibrariesTabState,
     homeCountry: NetflixCountry,
+    savedTitleIds: Set<String>,
     onCountrySelected: (NetflixCountry) -> Unit,
     onCountryFilterQueryChanged: (String) -> Unit,
     onMediaFilterChanged: (MediaFilter) -> Unit,
@@ -72,6 +76,7 @@ fun CountriesScreen(
     onOpenHomeRegionPicker: () -> Unit,
     onOpenDisplaySettings: () -> Unit,
     onTitleClick: (StreamingTitle) -> Unit,
+    onToggleWatchlist: (StreamingTitle) -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -321,18 +326,22 @@ fun CountriesScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = "${state.selectedCountry.flag} ${state.selectedCountry.name} • ${state.serviceFilter.label}",
                             style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onBackground
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
                         Text(
                             text = state.selectedCountry.region.label,
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
                         )
                     }
 
@@ -407,26 +416,68 @@ fun CountriesScreen(
                 }
 
                 is TitlesUiState.Success -> {
-                    val rows = titlesState.titles.chunked(gridColumns)
-                    items(
-                        items = rows,
-                        key = { row -> row.joinToString("_") { it.id } }
-                    ) { rowItems ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            rowItems.forEach { title ->
-                                TitlePosterGridCard(
-                                    title = title,
-                                    onClick = { onTitleClick(title) },
-                                    modifier = Modifier.weight(1f)
-                                )
+                    if (titlesState.titles.isEmpty()) {
+                        item(key = "library_empty") {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
+                                shape = MaterialTheme.shapes.large,
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = luxuryHairlineBorder()
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SearchOff,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.libraries_empty_title),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.libraries_empty_subtitle),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
-                            repeat(gridColumns - rowItems.size) {
-                                Spacer(modifier = Modifier.weight(1f))
+                        }
+                    } else {
+                        val rows = titlesState.titles.chunked(gridColumns)
+                        items(
+                            items = rows,
+                            key = { row -> row.joinToString("_") { it.id } }
+                        ) { rowItems ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                rowItems.forEach { title ->
+                                    val isSaved = title.id in savedTitleIds ||
+                                        WatchlistItem.sanitizeDocId(title.id) in savedTitleIds
+                                    TitlePosterGridCard(
+                                        title = title,
+                                        isInWatchlist = isSaved,
+                                        onToggleWatchlist = { onToggleWatchlist(title) },
+                                        onClick = { onTitleClick(title) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                repeat(gridColumns - rowItems.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
                             }
                         }
                     }

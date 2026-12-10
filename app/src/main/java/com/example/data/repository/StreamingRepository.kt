@@ -26,6 +26,24 @@ class StreamingRepository(
 ) {
     private val availabilityCache = ConcurrentHashMap<String, GlobalAvailabilityReport>()
     private val seasonAvailabilityCache = ConcurrentHashMap<String, SeriesSeasonReport>()
+    private val watchDurationCache = ConcurrentHashMap<String, Int>()
+
+    suspend fun fetchTitleWatchDurationMinutes(
+        titleId: String,
+        mediaType: com.example.data.model.MediaType
+    ): Int? {
+        if (titleId.isBlank()) return null
+        val key = "${titleId}_${mediaType.name}"
+        watchDurationCache[key]?.let { return it }
+        val duration = client.fetchTitleWatchDurationMinutes(
+            nodeId = titleId,
+            mediaType = mediaType
+        )
+        if (duration != null && duration > 0) {
+            watchDurationCache[key] = duration
+        }
+        return duration
+    }
 
     suspend fun getSeriesSeasonAvailability(
         title: StreamingTitle,

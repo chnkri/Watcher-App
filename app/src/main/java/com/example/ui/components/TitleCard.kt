@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.LocalActivity
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Refresh
@@ -78,7 +80,9 @@ import java.util.Locale
 fun TitleListCard(
     title: StreamingTitle,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isInWatchlist: Boolean = false,
+    onToggleWatchlist: (() -> Unit)? = null
 ) {
     Surface(
         modifier = modifier
@@ -89,13 +93,13 @@ fun TitleListCard(
             .testTag("title_card_${title.id}"),
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = luxuryHairlineBorder()
+        border = luxuryHairlineBorder(highlighted = isInWatchlist)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(13.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             TitlePosterThumbnail(
@@ -111,25 +115,41 @@ fun TitleListCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
                 ) {
-                    MediaTypeBadge(mediaType = title.mediaType)
-                    title.releaseYear?.let { year ->
-                        Text(
-                            text = year.toString(),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    FlowRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        MediaTypeBadge(mediaType = title.mediaType)
+                        title.releaseYear?.let { year ->
+                            Text(
+                                text = year.toString(),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        title.imdbScore?.let { score ->
+                            ImdbRatingPill(score = score)
+                        }
+                        title.rottenTomatoesScore?.let { rtScore ->
+                            RottenTomatoesPill(
+                                scorePercent = rtScore,
+                                isCertifiedFresh = title.rottenTomatoesCertifiedFresh
+                            )
+                        }
                     }
-                    title.imdbScore?.let { score ->
-                        ImdbRatingPill(score = score)
-                    }
-                    title.rottenTomatoesScore?.let { rtScore ->
-                        RottenTomatoesPill(
-                            scorePercent = rtScore,
-                            isCertifiedFresh = title.rottenTomatoesCertifiedFresh
+
+                    if (onToggleWatchlist != null) {
+                        QuickWatchlistBookmarkButton(
+                            isInWatchlist = isInWatchlist,
+                            titleName = title.title,
+                            onClick = onToggleWatchlist,
+                            testTagName = "quick_watchlist_list_${title.id}"
                         )
                     }
                 }
@@ -222,7 +242,9 @@ fun TitleListCard(
 fun TitlePosterGridCard(
     title: StreamingTitle,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isInWatchlist: Boolean = false,
+    onToggleWatchlist: (() -> Unit)? = null
 ) {
     val surfaceLow = MaterialTheme.colorScheme.surfaceContainerLow
     Surface(
@@ -234,7 +256,7 @@ fun TitlePosterGridCard(
             .testTag("poster_grid_card_${title.id}"),
         shape = MaterialTheme.shapes.medium,
         color = surfaceLow,
-        border = luxuryHairlineBorder()
+        border = luxuryHairlineBorder(highlighted = isInWatchlist)
     ) {
         Column {
             Box(
@@ -298,7 +320,12 @@ fun TitlePosterGridCard(
                     Row(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .padding(horizontal = 9.dp, vertical = 7.dp),
+                            .padding(
+                                start = 9.dp,
+                                end = if (onToggleWatchlist != null) 48.dp else 9.dp,
+                                top = 7.dp,
+                                bottom = 7.dp
+                            ),
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -312,6 +339,18 @@ fun TitlePosterGridCard(
                             )
                         }
                     }
+                }
+
+                if (onToggleWatchlist != null) {
+                    QuickWatchlistBookmarkButton(
+                        isInWatchlist = isInWatchlist,
+                        titleName = title.title,
+                        onClick = onToggleWatchlist,
+                        testTagName = "quick_watchlist_grid_${title.id}",
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(4.dp)
+                    )
                 }
             }
 
@@ -340,6 +379,63 @@ fun TitlePosterGridCard(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+fun QuickWatchlistBookmarkButton(
+    isInWatchlist: Boolean,
+    titleName: String,
+    onClick: () -> Unit,
+    testTagName: String,
+    modifier: Modifier = Modifier
+) {
+    val cd = if (isInWatchlist) {
+        stringResource(R.string.search_remove_watchlist_cd, titleName)
+    } else {
+        stringResource(R.string.search_add_watchlist_cd, titleName)
+    }
+    Box(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTagName),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(11.dp),
+            color = if (isInWatchlist) {
+                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.94f)
+            } else {
+                Color.Black.copy(alpha = 0.78f)
+            },
+            border = BorderStroke(
+                width = 0.85.dp,
+                color = if (isInWatchlist) {
+                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.85f)
+                } else {
+                    MaterialTheme.colorScheme.outline
+                }
+            )
+        ) {
+            Icon(
+                imageVector = if (isInWatchlist) {
+                    Icons.Rounded.BookmarkAdded
+                } else {
+                    Icons.Rounded.BookmarkAdd
+                },
+                contentDescription = cd,
+                tint = if (isInWatchlist) {
+                    MaterialTheme.colorScheme.secondary
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                modifier = Modifier
+                    .padding(7.dp)
+                    .size(18.dp)
+            )
         }
     }
 }

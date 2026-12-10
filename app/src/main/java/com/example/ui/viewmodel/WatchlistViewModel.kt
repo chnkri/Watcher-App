@@ -101,6 +101,12 @@ class WatchlistViewModel(
     private val _watchlistRatings = MutableStateFlow<Map<String, RottenTomatoesRating>>(emptyMap())
     val watchlistRatings: StateFlow<Map<String, RottenTomatoesRating>> = _watchlistRatings.asStateFlow()
 
+    private val _watchlistRuntimes = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val watchlistRuntimes: StateFlow<Map<String, Int>> = _watchlistRuntimes.asStateFlow()
+
+    private val _isEnrichingRuntimes = MutableStateFlow(false)
+    val isEnrichingRuntimes: StateFlow<Boolean> = _isEnrichingRuntimes.asStateFlow()
+
     private val _recommendationsState = MutableStateFlow<RecommendationsUiState>(RecommendationsUiState.Idle)
     val recommendationsState: StateFlow<RecommendationsUiState> = _recommendationsState.asStateFlow()
 
@@ -108,6 +114,8 @@ class WatchlistViewModel(
     val nextWatchState: StateFlow<NextWatchUiState> = _nextWatchState.asStateFlow()
 
     private var ratingsEnrichJob: Job? = null
+    private var runtimesEnrichJob: Job? = null
+    private val attemptedRuntimeKeys: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     private var recommendationsJob: Job? = null
     private var nextWatchJob: Job? = null
     private var lastRecommendedSignature: String? = null
@@ -123,6 +131,7 @@ class WatchlistViewModel(
                 WatchlistAlertScheduler.schedulePeriodicChecks(appContext)
             }
             enrichWatchlistRottenTomatoes(items)
+            enrichWatchlistRuntimes(items)
         }
         .map<List<WatchlistItem>, WatchlistUiState> { WatchlistUiState.Success(it) }
         .catch { error ->
@@ -927,6 +936,45 @@ class WatchlistViewModel(
                 if (resolved.isNotEmpty()) {
                     _watchlistRatings.update { existing -> existing + resolved }
                 }
+            }
+        }
+    }
+
+    private fun enrichWatchlistRuntimes(items: List<WatchlistItem>) {
+        if (items.isEmpty()) return
+        val prioritized = items.sortedByDescending { it.watched }
+        val pending = prioritized.filter { item ->
+            val key = item.titleId.ifBlank { item.id }
+            key.isNotBlank() &&
+                !_watchlistRuntimes.value.containsKey(key) &&
+                key !in attemptedRuntimeKeys
+        }
+        if (pending.isEmpty()) return
+
+        runtimesEnrichJob?.cancel()
+        runtimesEnrichJob = viewModelScope.launch {
+            _isEnrichingRuntimes.value = true
+            try {
+                pending.take(40).chunked(4).forEach { chunk ->
+                    val resolved = coroutineScope {
+                        chunk.map { item ->
+                            async {
+                                val key = item.titleId.ifBlank { item.id }
+                                attemptedRuntimeKeys.add(key)
+                                val minutes = streamingRepository.fetchTitleWatchDurationMinutes(
+                                    titleId = key,
+                                    mediaType = item.resolvedMediaType()
+                                )
+                                if (minutes != null && minutes > 0) key to minutes else null
+                            }
+                        }.awaitAll().filterNotNull().toMap()
+                    }
+                    if (resolved.isNotEmpty()) {
+                        _watchlistRuntimes.update { existing -> existing + resolved }
+                    }
+                }
+            } finally {
+                _isEnrichingRuntimes.value = false
             }
         }
     }
