@@ -109,44 +109,189 @@ enum class LibraryServiceFilter(
     }
 }
 
+data class GenreQueryMatch(
+    val genre: DiscoveryGenre,
+    val mediaFilterOverride: MediaFilter? = null
+)
+
 enum class DiscoveryGenre(
     val label: String,
     val justWatchCode: String?,
-    val matchKeywords: List<String> = emptyList()
+    val matchKeywords: List<String> = emptyList(),
+    val searchAliases: List<String> = emptyList()
 ) {
     ALL("All Genres", null),
-    ACTION("Action", "act", listOf("action", "adventure")),
-    SCI_FI("Sci-Fi", "scf", listOf("sci-fi", "science fiction", "sci fi")),
-    THRILLER("Thriller", "trl", listOf("thriller", "suspense")),
-    DRAMA("Drama", "drm", listOf("drama")),
-    COMEDY("Comedy", "cmy", listOf("comedy")),
-    CRIME("Crime", "crm", listOf("crime")),
-    HORROR("Horror", "hrr", listOf("horror")),
-    ROMANCE("Romance", "rma", listOf("romance")),
-    FANTASY("Fantasy", "fnt", listOf("fantasy")),
-    ANIMATION("Animation", "ani", listOf("animation", "anime")),
-    MYSTERY("Mystery", "mys", listOf("mystery")),
-    DOCUMENTARY("Documentary", "doc", listOf("documentary"));
+    ACTION(
+        label = "Action",
+        justWatchCode = "act",
+        matchKeywords = listOf("action", "adventure", "act"),
+        searchAliases = listOf("action", "adventure", "action adventure", "action & adventure")
+    ),
+    SCI_FI(
+        label = "Sci-Fi",
+        justWatchCode = "scf",
+        matchKeywords = listOf("sci-fi", "science fiction", "science-fiction", "scifi", "sci fi", "scf"),
+        searchAliases = listOf("sci-fi", "scifi", "sci fi", "science fiction", "science-fiction")
+    ),
+    THRILLER(
+        label = "Thriller",
+        justWatchCode = "trl",
+        matchKeywords = listOf("thriller", "suspense", "mystery", "trl"),
+        searchAliases = listOf("thriller", "thrillers", "suspense", "mystery thriller", "psychological thriller")
+    ),
+    DRAMA(
+        label = "Drama",
+        justWatchCode = "drm",
+        matchKeywords = listOf("drama", "drm"),
+        searchAliases = listOf("drama", "dramas")
+    ),
+    COMEDY(
+        label = "Comedy",
+        justWatchCode = "cmy",
+        matchKeywords = listOf("comedy", "cmy"),
+        searchAliases = listOf("comedy", "comedies", "funny", "romcom", "rom-com", "romantic comedy")
+    ),
+    CRIME(
+        label = "Crime",
+        justWatchCode = "crm",
+        matchKeywords = listOf("crime", "crm"),
+        searchAliases = listOf("crime", "detective", "gangster", "heist")
+    ),
+    HORROR(
+        label = "Horror",
+        justWatchCode = "hrr",
+        matchKeywords = listOf("horror", "hrr"),
+        searchAliases = listOf("horror", "scary", "slasher", "supernatural horror")
+    ),
+    ROMANCE(
+        label = "Romance",
+        justWatchCode = "rma",
+        matchKeywords = listOf("romance", "romantic", "rma"),
+        searchAliases = listOf("romance", "romantic", "love story")
+    ),
+    FANTASY(
+        label = "Fantasy",
+        justWatchCode = "fnt",
+        matchKeywords = listOf("fantasy", "fnt"),
+        searchAliases = listOf("fantasy", "magical", "sword and sorcery")
+    ),
+    ANIMATION(
+        label = "Animation",
+        justWatchCode = "ani",
+        matchKeywords = listOf("animation", "anime", "animated", "ani"),
+        searchAliases = listOf("animation", "animated", "anime", "cartoon", "cartoons")
+    ),
+    MYSTERY(
+        label = "Mystery",
+        justWatchCode = "trl",
+        matchKeywords = listOf("mystery", "thriller", "crime", "trl"),
+        searchAliases = listOf("mystery", "mysteries", "whodunit")
+    ),
+    HISTORY(
+        label = "History & Period",
+        justWatchCode = "hst",
+        matchKeywords = listOf("history", "historical", "period", "biography", "hst"),
+        searchAliases = listOf("history", "historical", "period", "period drama", "period piece", "period pieces", "costume drama", "regency")
+    ),
+    FAMILY(
+        label = "Family",
+        justWatchCode = "fml",
+        matchKeywords = listOf("family", "kids", "fml"),
+        searchAliases = listOf("family", "kids", "kids & family", "children")
+    ),
+    DOCUMENTARY(
+        label = "Documentary",
+        justWatchCode = "doc",
+        matchKeywords = listOf("documentary", "docuseries", "doc"),
+        searchAliases = listOf("documentary", "documentaries", "docuseries", "docu")
+    );
 
     fun matchesGenres(genres: List<String>): Boolean {
         if (this == ALL) return true
         if (genres.isEmpty()) return false
         return genres.any { raw ->
             val lower = raw.lowercase()
-            matchKeywords.any { kw -> lower.contains(kw) }
+            val normalized = normalizeGenreToken(lower)
+            matchKeywords.any { kw ->
+                lower.contains(kw) || normalized.contains(normalizeGenreToken(kw))
+            } || (justWatchCode != null && normalized == justWatchCode)
         }
     }
 
     companion object {
+        private val MEDIA_MOVIE_WORDS = setOf("movie", "movies", "film", "films", "cinema")
+        private val MEDIA_SERIES_WORDS = setOf("series", "show", "shows", "tv", "tvshow", "tvshows", "miniseries")
+        private val QUALIFIER_WORDS = setOf("best", "top", "good", "popular", "new", "trending", "genre", "tag", "list", "watch")
+
+        private fun normalizeGenreToken(raw: String): String =
+            raw.lowercase().replace(Regex("[^a-z0-9]+"), "")
+
         fun fromNameOrNull(raw: String?): DiscoveryGenre? {
             if (raw.isNullOrBlank()) return null
-            val lower = raw.trim().lowercase()
+            val lower = raw.trim().removePrefix("#").lowercase()
+            val normalized = normalizeGenreToken(lower)
             return entries.firstOrNull { genre ->
                 genre != ALL && (
                     genre.label.equals(lower, ignoreCase = true) ||
-                        genre.matchKeywords.any { kw -> lower.contains(kw) }
+                        genre.justWatchCode?.equals(normalized, ignoreCase = true) == true ||
+                        genre.matchKeywords.any { kw ->
+                            lower.contains(kw) || normalized.contains(normalizeGenreToken(kw))
+                        }
                     )
             }
+        }
+
+        /**
+         * Detects when a user types a genre tag or phrase into the homepage search box
+         * (e.g., "Horror", "Sci-Fi movies", "#comedy", "period pieces", "anime series")
+         * without hijacking actual movie titles like "American Horror Story".
+         */
+        fun parseSearchQuery(rawQuery: String?): GenreQueryMatch? {
+            if (rawQuery.isNullOrBlank()) return null
+            val cleaned = rawQuery
+                .trim()
+                .removePrefix("#")
+                .lowercase()
+                .replace(Regex("[/&,+]+"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (cleaned.isBlank()) return null
+
+            val tokens = cleaned.split(" ").filter { it.isNotBlank() }
+            if (tokens.size > 4) return null
+
+            var mediaOverride: MediaFilter? = null
+            val remaining = mutableListOf<String>()
+            for (token in tokens) {
+                when {
+                    token in MEDIA_MOVIE_WORDS -> {
+                        if (mediaOverride == null) mediaOverride = MediaFilter.MOVIES
+                    }
+                    token in MEDIA_SERIES_WORDS -> {
+                        if (mediaOverride == null) mediaOverride = MediaFilter.SERIES
+                    }
+                    token in QUALIFIER_WORDS -> Unit
+                    else -> remaining.add(token)
+                }
+            }
+            if (remaining.isEmpty()) return null
+
+            val candidatePhrase = remaining.joinToString(" ")
+            val candidateCompact = normalizeGenreToken(candidatePhrase)
+
+            val matched = entries.firstOrNull { genre ->
+                genre != ALL && (
+                    normalizeGenreToken(genre.label) == candidateCompact ||
+                        genre.searchAliases.any { alias ->
+                            alias == candidatePhrase || normalizeGenreToken(alias) == candidateCompact
+                        }
+                    )
+            } ?: return null
+
+            return GenreQueryMatch(
+                genre = matched,
+                mediaFilterOverride = mediaOverride
+            )
         }
     }
 }
@@ -163,16 +308,119 @@ enum class WatchlistSortMode(val label: String) {
     }
 }
 
+enum class AppColorTheme(
+    val displayName: String,
+    val subtitle: String,
+    val isPureBlack: Boolean,
+    val canvasPreviewHex: Long,
+    val primaryPreviewHex: Long,
+    val secondaryPreviewHex: Long,
+    val widgetAccentHex: String
+) {
+    STEALTH_BLACK(
+        displayName = "Stealth Black",
+        subtitle = "Pure black & platinum",
+        isPureBlack = true,
+        canvasPreviewHex = 0xFF000000,
+        primaryPreviewHex = 0xFFE8EAEF,
+        secondaryPreviewHex = 0xFFB4BAC6,
+        widgetAccentHex = "#DCE1EB"
+    ),
+    OBSIDIAN_COBALT(
+        displayName = "Midnight Cobalt",
+        subtitle = "Pure black & electric blue",
+        isPureBlack = true,
+        canvasPreviewHex = 0xFF000000,
+        primaryPreviewHex = 0xFF3B82F6,
+        secondaryPreviewHex = 0xFF38BDF8,
+        widgetAccentHex = "#38BDF8"
+    ),
+    OBSIDIAN_EMERALD(
+        displayName = "Emerald Noir",
+        subtitle = "Pure black & jade emerald",
+        isPureBlack = true,
+        canvasPreviewHex = 0xFF000000,
+        primaryPreviewHex = 0xFF10B981,
+        secondaryPreviewHex = 0xFF6EE7B7,
+        widgetAccentHex = "#6EE7B7"
+    ),
+    OBSIDIAN_AMETHYST(
+        displayName = "Ultraviolet Noir",
+        subtitle = "Pure black & amethyst",
+        isPureBlack = true,
+        canvasPreviewHex = 0xFF000000,
+        primaryPreviewHex = 0xFFA855F7,
+        secondaryPreviewHex = 0xFFC4B5FD,
+        widgetAccentHex = "#C4B5FD"
+    ),
+    OBSIDIAN_GOLD(
+        displayName = "Obsidian Gold",
+        subtitle = "Pure black & champagne gold",
+        isPureBlack = true,
+        canvasPreviewHex = 0xFF000000,
+        primaryPreviewHex = 0xFFD8B474,
+        secondaryPreviewHex = 0xFFF2D7A0,
+        widgetAccentHex = "#E6C987"
+    ),
+    OBSIDIAN_TEAL(
+        displayName = "Aurora Teal",
+        subtitle = "Pure black & teal-amber",
+        isPureBlack = true,
+        canvasPreviewHex = 0xFF000000,
+        primaryPreviewHex = 0xFF14B8A6,
+        secondaryPreviewHex = 0xFFFBBF24,
+        widgetAccentHex = "#14B8A6"
+    ),
+    MIDNIGHT_SLATE(
+        displayName = "Midnight Slate",
+        subtitle = "Deep navy, indigo & rose",
+        isPureBlack = false,
+        canvasPreviewHex = 0xFF0B1120,
+        primaryPreviewHex = 0xFF6366F1,
+        secondaryPreviewHex = 0xFFF472B6,
+        widgetAccentHex = "#F472B6"
+    ),
+    OBSIDIAN_RUBY(
+        displayName = "Obsidian Ruby",
+        subtitle = "Classic black, ruby & gold",
+        isPureBlack = true,
+        canvasPreviewHex = 0xFF000000,
+        primaryPreviewHex = 0xFFD91E2A,
+        secondaryPreviewHex = 0xFFD8B474,
+        widgetAccentHex = "#E6C987"
+    );
+
+    companion object {
+        val DEFAULT: AppColorTheme = STEALTH_BLACK
+
+        fun fromStored(raw: String?): AppColorTheme =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: DEFAULT
+    }
+}
+
 data class AppDisplayPreferences(
+    val aiAssistantEnabled: Boolean = true,
     val showDiscoveryFilters: Boolean = true,
     val showWatchlistAutoSort: Boolean = true,
     val showWatchlistRecommendations: Boolean = true,
     val showNextWatchSuggestions: Boolean = true,
     val showSeriesSeasons: Boolean = true,
-    val showCriticRatings: Boolean = true
+    val showCriticRatings: Boolean = true,
+    val liquidGlassIntensity: Float = DEFAULT_LIQUID_GLASS_INTENSITY,
+    val colorTheme: AppColorTheme = AppColorTheme.DEFAULT
 ) {
+    val clampedGlassIntensity: Float
+        get() = liquidGlassIntensity.coerceIn(0f, 1f)
+
+    val effectiveWatchlistRecommendations: Boolean
+        get() = aiAssistantEnabled && showWatchlistRecommendations
+
+    val effectiveNextWatchSuggestions: Boolean
+        get() = aiAssistantEnabled && showNextWatchSuggestions
+
     val isMinimalMode: Boolean
-        get() = !showDiscoveryFilters &&
+        get() = !aiAssistantEnabled &&
+            !showDiscoveryFilters &&
             !showWatchlistAutoSort &&
             !showWatchlistRecommendations &&
             !showNextWatchSuggestions &&
@@ -180,7 +428,8 @@ data class AppDisplayPreferences(
             !showCriticRatings
 
     val isDetailedMode: Boolean
-        get() = showDiscoveryFilters &&
+        get() = aiAssistantEnabled &&
+            showDiscoveryFilters &&
             showWatchlistAutoSort &&
             showWatchlistRecommendations &&
             showNextWatchSuggestions &&
@@ -188,7 +437,10 @@ data class AppDisplayPreferences(
             showCriticRatings
 
     companion object {
+        const val DEFAULT_LIQUID_GLASS_INTENSITY = 0.65f
+
         val MINIMAL = AppDisplayPreferences(
+            aiAssistantEnabled = false,
             showDiscoveryFilters = false,
             showWatchlistAutoSort = false,
             showWatchlistRecommendations = false,
@@ -198,6 +450,7 @@ data class AppDisplayPreferences(
         )
 
         val DETAILED = AppDisplayPreferences(
+            aiAssistantEnabled = true,
             showDiscoveryFilters = true,
             showWatchlistAutoSort = true,
             showWatchlistRecommendations = true,
@@ -372,6 +625,7 @@ data class ProviderSeasonSummary(
     val providerName: String,
     val iconUrl: String? = null,
     val seasonNumbers: List<Int>,
+    val episodeCount: Int? = null,
     val watchUrl: String? = null
 ) {
     val formattedRange: String
@@ -383,9 +637,23 @@ data class SeriesSeasonReport(
     val countryCode: String,
     val seasons: List<SeasonStreamingInfo>
 ) {
+    val totalEpisodes: Int?
+        get() = seasons.mapNotNull { it.episodeCount?.takeIf { count -> count > 0 } }
+            .takeIf { it.isNotEmpty() }
+            ?.sum()
+
+    fun compactEpisodeBreakdown(): String = seasons
+        .mapNotNull { season ->
+            val eps = season.episodeCount?.takeIf { it > 0 } ?: return@mapNotNull null
+            val unit = if (eps == 1) "ep" else "eps"
+            "S${season.seasonNumber}: $eps $unit"
+        }
+        .joinToString(" • ")
+
     val providerSummaries: List<ProviderSeasonSummary>
         get() {
             val seasonsByProvider = linkedMapOf<String, MutableSet<Int>>()
+            val episodesBySeason = seasons.associate { it.seasonNumber to it.episodeCount }
             val names = hashMapOf<String, String>()
             val icons = hashMapOf<String, String?>()
             val watchUrls = hashMapOf<String, String?>()
@@ -408,11 +676,17 @@ data class SeriesSeasonReport(
 
             return seasonsByProvider.entries
                 .map { (key, seasonNums) ->
+                    val sortedNums = seasonNums.sorted()
+                    val providerEpisodes = sortedNums
+                        .mapNotNull { num -> episodesBySeason[num]?.takeIf { it > 0 } }
+                        .takeIf { it.isNotEmpty() }
+                        ?.sum()
                     ProviderSeasonSummary(
                         providerKey = key,
                         providerName = names[key] ?: key,
                         iconUrl = icons[key],
-                        seasonNumbers = seasonNums.sorted(),
+                        seasonNumbers = sortedNums,
+                        episodeCount = providerEpisodes,
                         watchUrl = watchUrls[key]
                     )
                 }

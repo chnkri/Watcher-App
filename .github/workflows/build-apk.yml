@@ -102,6 +102,16 @@ jobs:
             echo "Notice: sdkmanager not found under $SDK_DIR; relying on pre-accepted licenses."
           fi
 
+      - name: Run Core Unit Tests
+        run: |
+          TEST_ARGS='--tests com.example.data.DiscoveryAndWidgetLogicTest --tests com.example.data.ai.MovieChatReplyParserTest --tests com.example.data.model.WatchlistStatsCalculatorTest'
+          if [ -f ./gradlew ] && [ -s gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x ./gradlew
+            ./gradlew :app:testDebugUnitTest $TEST_ARGS --no-daemon -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
+          else
+            gradle :app:testDebugUnitTest $TEST_ARGS --no-daemon -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
+          fi
+
       - name: Build Debug APK
         run: |
           if [ -f ./gradlew ] && [ -s gradle/wrapper/gradle-wrapper.jar ]; then

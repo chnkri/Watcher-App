@@ -28,12 +28,16 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.UnknownHostException
 import java.util.Locale
 import kotlin.math.abs
 
@@ -90,15 +94,16 @@ private data class AiRecommendationSeed(
  * uses live streaming catalog genre & format matching from JustWatch so recommendations stay functional.
  */
 class WatchlistRecommendationService(
-    private val streamingRepository: StreamingRepository = StreamingRepository(),
+    private val streamingRepository: StreamingRepository = StreamingRepository.shared,
     private val appContext: Context? = null
 ) {
     private val systemPrompt = content {
         text(
             "You are an expert film and television curator for Watcher, a global streaming catalog app. " +
-                "Recommend real, widely acclaimed movies and TV series tailored specifically to the user's watchlist taste. " +
-                "Never recommend any title already present in the user's watchlist. " +
-                "Keep every recommendation concrete, accurate in title and release year, and concise."
+                "Recommend real, widely acclaimed movies and TV series with deep cinematic, franchise, and literary awareness — never just generic genre matching. " +
+                "Whenever a title belongs to a franchise, sequel/prequel chain, spin-off family, or shared cinematic universe (for example Avengers: Endgame -> other Avengers & Marvel/MCU films; Dune -> Dune: Part Two; Breaking Bad -> Better Call Saul), prioritize key related entries from that world first. " +
+                "Whenever a title is an adaptation of a notable author, iconic director, or specific historical/period era (for example Pride & Prejudice -> other Jane Austen adaptations like Sense and Sensibility, Emma., Persuasion, plus acclaimed period pieces like Little Women, Jane Eyre, or Atonement), prioritize same-author adaptations and closely matched period pieces first. " +
+                "Keep every recommendation concrete, accurate in official title and release year, and concise."
         )
     }
 
@@ -112,9 +117,11 @@ class WatchlistRecommendationService(
                 description = "Whether the title is a MOVIE or a SERIES."
             ),
             "releaseYear" to Schema.integer(description = "Original release year (4-digit integer)."),
-            "matchTag" to Schema.string(description = "Short 2 to 3 word taste label, e.g. 'Mind-Bending Sci-Fi'."),
+            "matchTag" to Schema.string(
+                description = "Short 2 to 3 word connection label, e.g. 'Same Universe', 'Marvel / MCU', 'Jane Austen', 'Period Piece', 'Same Franchise', or 'Same Director'."
+            ),
             "reason" to Schema.string(
-                description = "1 concise sentence explaining why this fits specific titles on their watchlist."
+                description = "1 concise sentence explaining the direct franchise, universe, author, director, era, or thematic connection."
             )
         )
     )
@@ -135,7 +142,7 @@ class WatchlistRecommendationService(
         properties = mapOf(
             "recommendations" to Schema.array(
                 items = recommendationItemSchema,
-                description = "Exactly 3 curated next-watch follow-up titles for the completed movie or series."
+                description = "Exactly 6 curated related and next-watch titles including franchise/universe installments, same-author/director works, and era/thematic companions."
             )
         )
     )
@@ -173,7 +180,7 @@ class WatchlistRecommendationService(
     private val primaryNextWatchModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-4-hydrogen",
-            generationConfig = buildConfig(nextWatchSchema, 4096, ThinkingLevel.LOW),
+            generationConfig = buildConfig(nextWatchSchema, 5120, ThinkingLevel.LOW),
             systemInstruction = systemPrompt
         )
     }
@@ -181,7 +188,7 @@ class WatchlistRecommendationService(
     private val fallbackNextWatchModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-3.5-flash-lite",
-            generationConfig = buildConfig(nextWatchSchema, 4096, ThinkingLevel.MINIMAL),
+            generationConfig = buildConfig(nextWatchSchema, 5120, ThinkingLevel.MINIMAL),
             systemInstruction = systemPrompt
         )
     }
@@ -224,11 +231,33 @@ class WatchlistRecommendationService(
         return false
     }
 
+    private fun isNetworkUnreachableError(e: Throwable): Boolean {
+        val causeChain = generateSequence<Throwable>(e) { it.cause }.toList()
+        val combinedMessage = causeChain
+            .mapNotNull { it.message?.lowercase(Locale.US) }
+            .joinToString(" | ")
+        if ("app check" in combinedMessage ||
+            "recaptcha" in combinedMessage ||
+            NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(combinedMessage)
+        ) {
+            return false
+        }
+        return causeChain.any {
+            it is UnknownHostException ||
+                it is ConnectException ||
+                it is NoRouteToHostException
+        } || "unable to resolve host" in combinedMessage ||
+            "no address associated with hostname" in combinedMessage ||
+            "failed to connect" in combinedMessage ||
+            "network is unreachable" in combinedMessage
+    }
+
     private suspend fun <T> runWithFallback(
         primary: GenerativeModel = primaryModel,
         fallback: GenerativeModel = fallbackModel,
         block: suspend (GenerativeModel) -> T
     ): T = aiRequestMutex.withLock {
+        var shouldBackoff = false
         try {
             return@withLock withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
         } catch (e: TimeoutCancellationException) {
@@ -246,11 +275,15 @@ class WatchlistRecommendationService(
                 )
                 throw e
             }
+            shouldBackoff = isNetworkUnreachableError(e)
             Log.w(
                 TAG,
                 "Primary recommendation model hit transient error (root=${rootCause?.javaClass?.simpleName}: ${rootCause?.message}); falling back",
                 e
             )
+        }
+        if (shouldBackoff) {
+            delay(650L)
         }
         withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
     }
@@ -272,12 +305,26 @@ class WatchlistRecommendationService(
         }
 
         val prompt = buildPrompt(watchlist, variationHint)
-        val rawJson = runWithFallback { model ->
-            val buffer = StringBuilder()
-            model.generateContentStream(prompt).collect { chunk ->
-                buffer.append(chunk.text.orEmpty())
+        val rawJson = try {
+            runWithFallback { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    buffer.append(chunk.text.orEmpty())
+                }
+                buffer.toString()
             }
-            buffer.toString()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isNetworkUnreachableError(e)) {
+                Log.w(TAG, "Firebase AI host unreachable; falling back to live streaming catalog recommendations.", e)
+                return generateLiveCatalogRecommendations(
+                    watchlist = watchlist,
+                    countryCode = countryCode,
+                    variationHint = variationHint
+                )
+            }
+            throw e
         }
 
         if (rawJson.isBlank()) {
@@ -310,8 +357,10 @@ class WatchlistRecommendationService(
     }
 
     /**
-     * Generates 3 focused "Suggested Next Watch" recommendations tailored specifically
-     * to a movie or TV series the user has completed (watched).
+     * Generates up to 6 focused related & next-watch recommendations tailored specifically
+     * to a movie or TV series — prioritizing other parts of the same franchise/cinematic universe,
+     * same author/creator/director adaptations, and closely aligned historical eras or period pieces
+     * rather than generic genre-only matching.
      */
     suspend fun generateNextWatchForCompletedTitle(
         completedTitle: StreamingTitle,
@@ -319,14 +368,15 @@ class WatchlistRecommendationService(
         excludedIds: Set<String>,
         excludedTitleNames: Set<String>,
         countryCode: String,
-        variationHint: Int = 0
+        variationHint: Int = 0,
+        isWatched: Boolean = true
     ): List<RecommendedTitle> {
         val combinedExcludedIds = excludedIds + completedTitle.id
         val combinedExcludedNames = excludedTitleNames.map { normalizeKey(it) }.toSet() +
             normalizeKey(completedTitle.title)
 
         if (!isFirebaseInitialized()) {
-            Log.i(TAG, "Firebase is not configured; generating live catalog next-watch picks for ${completedTitle.title}.")
+            Log.i(TAG, "Firebase is not configured; generating live catalog related picks for ${completedTitle.title}.")
             return generateLiveCatalogNextWatch(
                 completedTitle = completedTitle,
                 excludedIds = combinedExcludedIds,
@@ -339,35 +389,62 @@ class WatchlistRecommendationService(
         val typeLabel = if (completedTitle.mediaType == MediaType.SERIES) "TV series" else "movie"
         val yearLabel = completedTitle.releaseYear?.let { " ($it)" }.orEmpty()
         val genreLabel = completedTitle.genres.take(3).joinToString(", ").ifBlank { "General" }
+        val contextLine = if (isWatched) {
+            "The user just finished watching: \"${completedTitle.title}\"$yearLabel [$typeLabel, Genres: $genreLabel]."
+        } else {
+            "The user clicked on and is exploring: \"${completedTitle.title}\"$yearLabel [$typeLabel, Genres: $genreLabel]."
+        }
         val ratingGuidance = when {
-            userRating == null -> "They just finished it and want something compelling to watch right after."
-            userRating >= 3.5 -> "They rated it ${WatchlistItem.formatStarRating(userRating)}/5 stars — recommend closely aligned masterpieces with matching atmosphere, pacing, or themes."
-            else -> "They rated it ${WatchlistItem.formatStarRating(userRating)}/5 stars — recommend stronger, tighter, or more acclaimed alternatives in a similar genre."
+            !isWatched -> "Surface the most essential companion movies/series from the same franchise, shared cinematic universe, author/creator, or era."
+            userRating == null -> "They just finished it and want the best connected titles from the same franchise/universe, author/creator, or era to watch next."
+            userRating >= 3.5 -> "They rated it ${WatchlistItem.formatStarRating(userRating)}/5 stars — prioritize other installments in the same franchise/universe, works by the same author/director, and masterpieces sharing its exact era, atmosphere, and tone."
+            else -> "They rated it ${WatchlistItem.formatStarRating(userRating)}/5 stars — include key related franchise/universe or same-era works that are tighter, sharper, or more acclaimed."
         }
         val variationNote = if (variationHint > 0) {
-            "\nOffer a fresh alternative trio (variation #$variationHint) different from obvious first picks."
+            "\nOffer a fresh alternative set of 6 related picks (variation #$variationHint) exploring deeper cuts from the same franchise, author, director, or era."
         } else {
             ""
         }
 
         val prompt = """
-            The user just finished watching: "${completedTitle.title}"$yearLabel [$typeLabel, Genres: $genreLabel].
+            $contextLine
             $ratingGuidance
-            Recommend 3 real, widely streamable titles they should watch next (put 3 items in "recommendations").
-            - Prioritize the same format ($typeLabel), or include at most 1 standout crossover pick if strongly justified.
-            - Do NOT recommend "${completedTitle.title}".
-            - Keep each "reason" to 1 crisp sentence explaining why it's the ideal follow-up to "${completedTitle.title}".$variationNote
+            Recommend 6 real, widely streamable titles they should watch next (put 6 items in "recommendations").
+            STRICT PRIORITY ORDER (do NOT rely only on broad genre tags):
+            1. SAME FRANCHISE / SERIES / SHARED UNIVERSE FIRST: If "${completedTitle.title}" is part of a movie series, TV universe, sequel/prequel chain, spin-off, or shared cinematic universe (e.g., Avengers: Endgame -> Avengers: Infinity War, Captain America: Civil War, Thor: Ragnarok, Guardians of the Galaxy, Iron Man, Loki), lead with 3 to 4 of the best other installments or spin-offs in that same franchise/universe!
+            2. SAME AUTHOR, CREATOR, DIRECTOR, OR HISTORICAL/LITERARY ERA: If "${completedTitle.title}" is based on a famous author, director, or specific historical period (e.g., Pride & Prejudice -> Sense and Sensibility, Emma., Persuasion, Little Women, Jane Eyre, Atonement), lead with other adaptations of the same author and iconic period pieces from the same literary era!
+            3. REMAINING SLOTS: Fill any remaining slots with deeply aligned tonal/thematic companions (same director, screenwriter, cast vibe, or sub-genre) — never generic unrelated genre filler.
+            - Include crossover movie/series spin-offs when they belong to the same franchise or universe.
+            - Do NOT recommend "${completedTitle.title}" itself.
+            - Use clear "matchTag" labels such as "Same Universe", "Same Franchise", "Sequel / Prequel", "Spin-Off", "Jane Austen", "Period Piece", "Same Director", or "Same Creator".
+            - Keep each "reason" to 1 crisp sentence explaining its specific connection to "${completedTitle.title}".$variationNote
         """.trimIndent()
 
-        val rawJson = runWithFallback(
-            primary = primaryNextWatchModel,
-            fallback = fallbackNextWatchModel
-        ) { model ->
-            val buffer = StringBuilder()
-            model.generateContentStream(prompt).collect { chunk ->
-                buffer.append(chunk.text.orEmpty())
+        val rawJson = try {
+            runWithFallback(
+                primary = primaryNextWatchModel,
+                fallback = fallbackNextWatchModel
+            ) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    buffer.append(chunk.text.orEmpty())
+                }
+                buffer.toString()
             }
-            buffer.toString()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isNetworkUnreachableError(e)) {
+                Log.w(TAG, "Firebase AI host unreachable; falling back to live catalog related picks for ${completedTitle.title}.", e)
+                return generateLiveCatalogNextWatch(
+                    completedTitle = completedTitle,
+                    excludedIds = combinedExcludedIds,
+                    excludedNormalizedNames = combinedExcludedNames,
+                    countryCode = countryCode,
+                    variationHint = variationHint
+                )
+            }
+            throw e
         }
 
         if (rawJson.isBlank()) {
@@ -378,16 +455,16 @@ class WatchlistRecommendationService(
         val filteredSeeds = parsed.second
             .filter { seed -> normalizeKey(seed.title) !in combinedExcludedNames }
             .distinctBy { normalizeKey(it.title) }
-            .take(4)
+            .take(7)
 
         val hydrated = hydrateRecommendations(
             seeds = filteredSeeds,
             excludedIds = combinedExcludedIds,
             countryCode = countryCode
-        ).take(3)
+        ).take(6)
 
         if (hydrated.isEmpty()) {
-            throw IllegalStateException("Couldn't find matching follow-up titles in the catalog. Tap Refresh to try again.")
+            throw IllegalStateException("Couldn't find matching related titles in the catalog. Tap Refresh to try again.")
         }
 
         return hydrated
@@ -405,21 +482,45 @@ class WatchlistRecommendationService(
         } else {
             MediaFilter.MOVIES
         }
+        val franchiseQueries = extractRelatedCatalogQueries(completedTitle.title)
+        val franchisePoolDeferred = franchiseQueries.map { q ->
+            async {
+                runCatching {
+                    streamingRepository.searchTitles(
+                        query = q.query,
+                        countryCode = countryCode,
+                        filter = MediaFilter.ALL
+                    ).map { it to q }
+                }.getOrDefault(emptyList())
+            }
+        }
+
         val primaryGenre = completedTitle.genres.firstNotNullOfOrNull {
             com.example.data.model.DiscoveryGenre.fromNameOrNull(it)
         } ?: com.example.data.model.DiscoveryGenre.ALL
 
-        val primaryPool = runCatching {
-            streamingRepository.discoverTitles(
-                countryCode = countryCode,
-                filter = targetFilter,
-                genre = primaryGenre,
-                minImdbScore = 7.0,
-                serviceFilter = LibraryServiceFilter.ALL
-            )
-        }.getOrDefault(emptyList())
+        val primaryPoolDeferred = async {
+            runCatching {
+                streamingRepository.discoverTitles(
+                    countryCode = countryCode,
+                    filter = targetFilter,
+                    genre = primaryGenre,
+                    minImdbScore = 7.0,
+                    serviceFilter = LibraryServiceFilter.ALL
+                )
+            }.getOrDefault(emptyList())
+        }
 
-        val fallbackPool = if (primaryPool.size < 6) {
+        val franchiseMatches = franchisePoolDeferred.awaitAll()
+            .flatten()
+            .filter { (cand, _) ->
+                cand.id !in excludedIds && normalizeKey(cand.title) !in excludedNormalizedNames
+            }
+            .distinctBy { it.first.id }
+            .sortedByDescending { (cand, _) -> cand.imdbScore ?: 6.5 }
+
+        val primaryPool = primaryPoolDeferred.await()
+        val fallbackPool = if (franchiseMatches.size + primaryPool.size < 8) {
             runCatching {
                 streamingRepository.discoverTitles(
                     countryCode = countryCode,
@@ -433,23 +534,48 @@ class WatchlistRecommendationService(
             emptyList()
         }
 
+        val franchiseIds = franchiseMatches.map { it.first.id }.toSet()
         val sourceGenresLower = completedTitle.genres.map { it.trim().lowercase(Locale.US) }.toSet()
-        val candidates = (primaryPool + fallbackPool)
+        val genreCandidates = (primaryPool + fallbackPool)
             .distinctBy { it.id }
-            .filter { it.id !in excludedIds && normalizeKey(it.title) !in excludedNormalizedNames }
+            .filter {
+                it.id !in excludedIds &&
+                    it.id !in franchiseIds &&
+                    normalizeKey(it.title) !in excludedNormalizedNames
+            }
             .sortedByDescending { candidate ->
                 val overlap = candidate.genres.count { it.trim().lowercase(Locale.US) in sourceGenresLower }
                 overlap * 2.5 + (candidate.imdbScore ?: 6.5) * 0.6
             }
 
-        val offset = if (candidates.size > 3) (variationHint * 2) % (candidates.size - 2) else 0
-        val picked = candidates.drop(offset).take(3).ifEmpty { candidates.take(3) }
+        val pickedFranchise = franchiseMatches.take(4)
+        val remainingSlots = (6 - pickedFranchise.size).coerceAtLeast(0)
+        val offset = if (genreCandidates.size > remainingSlots && remainingSlots > 0) {
+            (variationHint * 2) % (genreCandidates.size - remainingSlots + 1)
+        } else {
+            0
+        }
+        val pickedGenre = genreCandidates.drop(offset).take(remainingSlots)
 
-        if (picked.isEmpty()) {
-            throw IllegalStateException("Could not load next-watch suggestions right now. Please tap Refresh.")
+        if (pickedFranchise.isEmpty() && pickedGenre.isEmpty()) {
+            throw IllegalStateException("Could not load related suggestions right now. Please tap Refresh.")
         }
 
-        picked.map { candidate ->
+        val franchiseHydrated = pickedFranchise.map { (candidate, hint) ->
+            async {
+                val rt = runCatching {
+                    streamingRepository.fetchRottenTomatoesRating(candidate, includeDeepScorecard = false)
+                }.getOrNull()
+                val enriched = if (rt != null) candidate.withRottenTomatoes(rt) else candidate
+                RecommendedTitle(
+                    title = enriched,
+                    reason = hint.reasonTemplate.format(completedTitle.title),
+                    matchTag = hint.matchTag
+                )
+            }
+        }
+
+        val genreHydrated = pickedGenre.map { candidate ->
             async {
                 val rt = runCatching {
                     streamingRepository.fetchRottenTomatoesRating(candidate, includeDeepScorecard = false)
@@ -458,11 +584,11 @@ class WatchlistRecommendationService(
                 val sharedGenre = enriched.genres.firstOrNull {
                     it.trim().lowercase(Locale.US) in sourceGenresLower
                 } ?: enriched.genres.firstOrNull()
-                val tag = sharedGenre ?: if (enriched.mediaType == MediaType.SERIES) "Next Series" else "Next Film"
+                val tag = sharedGenre ?: if (enriched.mediaType == MediaType.SERIES) "Related Series" else "Related Film"
                 val reason = if (sharedGenre != null) {
-                    "Top-rated $sharedGenre follow-up after ${completedTitle.title}."
+                    "Top-rated $sharedGenre companion to ${completedTitle.title}."
                 } else {
-                    "Acclaimed follow-up pick after ${completedTitle.title}."
+                    "Acclaimed companion pick for ${completedTitle.title}."
                 }
                 RecommendedTitle(
                     title = enriched,
@@ -470,7 +596,9 @@ class WatchlistRecommendationService(
                     matchTag = tag
                 )
             }
-        }.awaitAll()
+        }
+
+        (franchiseHydrated + genreHydrated).awaitAll()
     }
 
     /**
@@ -614,16 +742,23 @@ class WatchlistRecommendationService(
             $entries
 
             Recommend 6 movies or TV series they will love next.
-            - Include a thoughtful mix matching the dominant formats (movies/series), genres, and highest-rated favorites in their list.
+            - Do NOT rely solely on broad genre tags: actively include unseen sequels, prequels, spin-offs, shared cinematic universe entries (e.g., other Marvel/MCU titles if they have an Avengers film), same-author adaptations and matching period pieces (e.g., other Jane Austen & Regency dramas if they have Pride & Prejudice), and works from the same acclaimed directors or showrunners.
+            - Include a thoughtful mix matching the dominant formats (movies/series), franchises/eras, and highest-rated favorites in their list.
             - Pay special attention to titles the user rated highly (3.5/5 stars or above) and avoid styles they rated low.
             - Do NOT include any title already listed above.
             - Favor acclaimed, widely streamable titles available across major international streaming catalogs when appropriate.
-            - In each "reason", directly connect the pick to specific titles or themes from their watchlist.$diversityNote
+            - Use clear "matchTag" labels (e.g., "Same Universe", "Same Franchise", "Jane Austen", "Period Piece", "Same Director", or "Series Match") and in each "reason", directly connect the pick to specific titles, franchises, authors, or eras in their watchlist.$diversityNote
         """.trimIndent()
     }
 
     private fun parseStructuredJson(jsonString: String): Pair<String, List<AiRecommendationSeed>> {
-        val root = JSONObject(jsonString)
+        val cleaned = jsonString
+            .trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        val root = JSONObject(cleaned)
         val tasteSummary = root.optString("tasteSummary")
             .trim()
             .ifBlank { "Curated picks matched to the genres, tone, and storytelling in your watchlist." }
@@ -734,4 +869,98 @@ class WatchlistRecommendationService(
     private fun normalizeKey(raw: String): String =
         raw.lowercase(Locale.US)
             .replace(Regex("[^a-z0-9]"), "")
+
+    internal data class RelatedQueryHint(
+        val query: String,
+        val matchTag: String,
+        val reasonTemplate: String
+    )
+
+    companion object {
+        private val TRAILING_INSTALLMENT_REGEX = Regex(
+            pattern = """\s+(?:part\s+\w+|chapter\s+\w+|vol\.?\s*\d+|volume\s+\d+|episode\s+\w+|\d+|ii|iii|iv|v|vi|vii|viii|ix|x)$""",
+            options = setOf(RegexOption.IGNORE_CASE)
+        )
+
+        internal fun extractRelatedCatalogQueries(rawTitle: String): List<RelatedQueryHint> {
+            val trimmed = rawTitle.trim()
+            if (trimmed.isBlank()) return emptyList()
+            val lower = trimmed.lowercase(Locale.US)
+            val hints = mutableListOf<RelatedQueryHint>()
+
+            // 1. Literary / Author & Period Piece clusters
+            if (lower.contains("pride") && lower.contains("prejudice") ||
+                lower.contains("sense and sensibility") ||
+                lower.contains("mansfield park") ||
+                lower.contains("northanger abbey") ||
+                lower.contains("persuasion") ||
+                lower == "emma" ||
+                lower == "emma."
+            ) {
+                hints.add(RelatedQueryHint("Sense and Sensibility", "Jane Austen", "Classic Jane Austen period companion to %s."))
+                hints.add(RelatedQueryHint("Emma", "Jane Austen", "Witty Jane Austen Regency adaptation like %s."))
+                hints.add(RelatedQueryHint("Persuasion", "Jane Austen", "Romantic Jane Austen period drama alongside %s."))
+                hints.add(RelatedQueryHint("Little Women", "Period Piece", "Beloved literary period drama sharing the heart of %s."))
+                hints.add(RelatedQueryHint("Jane Eyre", "Period Piece", "Sweeping classic period romance companion to %s."))
+            }
+
+            // 2. Shared Cinematic Universes (Marvel / MCU, DC, Star Wars, Middle-earth, Wizarding World, etc.)
+            if (lower.contains("avengers") ||
+                lower.contains("iron man") ||
+                lower.contains("thor") ||
+                lower.contains("captain america") ||
+                lower.contains("guardians of the galaxy") ||
+                lower.contains("black panther") ||
+                lower.contains("doctor strange") ||
+                lower.contains("ant-man") ||
+                lower.contains("shang-chi") ||
+                lower.contains("black widow") ||
+                lower.contains("deadpool") ||
+                lower.contains("spider-man") ||
+                lower.contains("loki") ||
+                lower.contains("wandavision")
+            ) {
+                hints.add(RelatedQueryHint("Avengers", "Marvel / MCU", "Essential Avengers chapter in the same Marvel universe as %s."))
+                hints.add(RelatedQueryHint("Captain America", "Same Universe", "Connected Marvel Cinematic Universe story tied to %s."))
+                hints.add(RelatedQueryHint("Thor", "Same Universe", "Key Marvel hero installment from the same universe as %s."))
+                hints.add(RelatedQueryHint("Guardians of the Galaxy", "Same Universe", "Shared-universe Marvel adventure connected to %s."))
+            } else if (lower.contains("batman") || lower.contains("dark knight") || lower.contains("superman") || lower.contains("justice league") || lower.contains("joker")) {
+                hints.add(RelatedQueryHint("Batman", "DC Universe", "Connected Gotham & DC chapter alongside %s."))
+                hints.add(RelatedQueryHint("The Dark Knight", "Same Franchise", "Landmark companion in the same DC world as %s."))
+            } else if (lower.contains("star wars") || lower.contains("mandalorian") || lower.contains("andor") || lower.contains("obi-wan") || lower.contains("ahsoka") || lower.contains("rogue one")) {
+                hints.add(RelatedQueryHint("Star Wars", "Same Universe", "Essential chapter from the Star Wars galaxy alongside %s."))
+            } else if (lower.contains("lord of the rings") || lower.contains("the hobbit") || lower.contains("rings of power")) {
+                hints.add(RelatedQueryHint("The Lord of the Rings", "Middle-earth", "Same Middle-earth saga as %s."))
+                hints.add(RelatedQueryHint("The Hobbit", "Middle-earth", "Prequel adventure set in the same world as %s."))
+            } else if (lower.contains("harry potter") || lower.contains("fantastic beasts")) {
+                hints.add(RelatedQueryHint("Harry Potter", "Wizarding World", "Another installment in the Wizarding World of %s."))
+            } else if (lower.contains("breaking bad") || lower.contains("better call saul") || lower.contains("el camino")) {
+                hints.add(RelatedQueryHint("Better Call Saul", "Same Universe", "Acclaimed spin-off in the same universe as %s."))
+                hints.add(RelatedQueryHint("Breaking Bad", "Same Universe", "Core series in the same universe as %s."))
+                hints.add(RelatedQueryHint("El Camino", "Same Universe", "Direct continuation of the world of %s."))
+            } else if (lower.contains("game of thrones") || lower.contains("house of the dragon")) {
+                hints.add(RelatedQueryHint("House of the Dragon", "Westeros", "Prequel series set in the same Westeros world as %s."))
+                hints.add(RelatedQueryHint("Game of Thrones", "Westeros", "Original epic in the same universe as %s."))
+            }
+
+            // 3. Generic Franchise Root extraction: "Title: Subtitle", "Title - Subtitle", "Title Part 2", "Title 2"
+            val colonPrefix = trimmed.substringBefore(":").trim()
+            if (colonPrefix.length >= 3 && colonPrefix.length < trimmed.length) {
+                hints.add(RelatedQueryHint(colonPrefix, "Same Franchise", "Another installment in the %s franchise."))
+            }
+            val dashPrefix = trimmed.substringBefore(" - ").trim()
+            if (dashPrefix.length >= 3 && dashPrefix.length < trimmed.length && !dashPrefix.equals(colonPrefix, ignoreCase = true)) {
+                hints.add(RelatedQueryHint(dashPrefix, "Same Franchise", "Another chapter in the %s series."))
+            }
+            val strippedSuffix = TRAILING_INSTALLMENT_REGEX.replace(trimmed, "").trim()
+            if (strippedSuffix.length >= 3 &&
+                !strippedSuffix.equals(trimmed, ignoreCase = true) &&
+                !strippedSuffix.equals(colonPrefix, ignoreCase = true)
+            ) {
+                hints.add(RelatedQueryHint(strippedSuffix, "Same Franchise", "Other part of the %s series."))
+            }
+
+            return hints.distinctBy { it.query.lowercase(Locale.US) }.take(4)
+        }
+    }
 }

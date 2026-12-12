@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bookmark
@@ -54,7 +55,6 @@ import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Tv
@@ -386,6 +386,7 @@ fun WatchlistScreen(
     onRemoveItem: (WatchlistItem) -> Unit,
     onImportSharedList: (SharedWatchlistPayload) -> Unit,
     onSignOutClick: () -> Unit,
+    onRetryWatchlist: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -430,15 +431,15 @@ fun WatchlistScreen(
     val watchlistSignature = remember(allItems) {
         allItems.map { it.titleId.ifBlank { it.id } }.sorted().joinToString("|")
     }
-    LaunchedEffect(watchlistSignature, homeCountryCode, displayPreferences.showWatchlistRecommendations) {
-        if (allItems.isNotEmpty() && displayPreferences.showWatchlistRecommendations) {
+    LaunchedEffect(watchlistSignature, homeCountryCode, displayPreferences.effectiveWatchlistRecommendations) {
+        if (allItems.isNotEmpty() && displayPreferences.effectiveWatchlistRecommendations) {
             onEnsureRecommendations()
         }
     }
 
-    LaunchedEffect(activeNextWatchItem?.titleId, homeCountryCode, displayPreferences.showNextWatchSuggestions) {
+    LaunchedEffect(activeNextWatchItem?.titleId, homeCountryCode, displayPreferences.effectiveNextWatchSuggestions) {
         val target = activeNextWatchItem
-        if (target != null && displayPreferences.showNextWatchSuggestions) {
+        if (target != null && displayPreferences.effectiveNextWatchSuggestions) {
             onLoadNextWatch(target, false)
         }
     }
@@ -447,6 +448,9 @@ fun WatchlistScreen(
         (selectedCollection as? WatchlistCollectionSelection.Custom)?.let { sel ->
             customWatchlists.firstOrNull { it.id == sel.listId }
         }
+    }
+    val assignableCustomWatchlists = remember(customWatchlists) {
+        customWatchlists.filter { it.resolvedKind() != CustomWatchlistKind.RATED_WATCHED }
     }
 
     val collectionItems = remember(allItems, selectedCollection, activeCustomList) {
@@ -473,17 +477,21 @@ fun WatchlistScreen(
             collectionItems
         } else {
             when (selectedFilter) {
-                WatchlistFilter.ALL -> collectionItems
+                WatchlistFilter.ALL -> collectionItems.filter { !it.watched }
                 WatchlistFilter.ON_NETFLIX -> collectionItems.filter { it.availableCountryCodes.isNotEmpty() && !it.watched }
                 WatchlistFilter.WAITING -> collectionItems.filter { it.availableCountryCodes.isEmpty() && !it.watched }
                 WatchlistFilter.WATCHED -> collectionItems.filter { it.watched }
             }
         }
 
-        val genreFiltered = if (displayPreferences.showWatchlistAutoSort && !selectedGenreFilter.isNullOrBlank()) {
-            val target = selectedGenreFilter!!.lowercase()
+        val activeGenreTarget = if (displayPreferences.showWatchlistAutoSort) {
+            selectedGenreFilter?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()
+        } else {
+            null
+        }
+        val genreFiltered = if (activeGenreTarget != null) {
             statusFiltered.filter { item ->
-                item.genres.any { it.trim().equals(target, ignoreCase = true) }
+                item.genres.any { it.trim().equals(activeGenreTarget, ignoreCase = true) }
             }
         } else {
             statusFiltered
@@ -1129,16 +1137,10 @@ fun WatchlistScreen(
             if (activeCustomList?.resolvedKind() != CustomWatchlistKind.RATED_WATCHED) {
                 item(key = "watchlist_filters") {
                     val counts = mapOf(
-                        WatchlistFilter.ALL to collectionItems.size,
+                        WatchlistFilter.ALL to collectionItems.count { !it.watched },
                         WatchlistFilter.ON_NETFLIX to collectionItems.count { it.availableCountryCodes.isNotEmpty() && !it.watched },
                         WatchlistFilter.WAITING to collectionItems.count { it.availableCountryCodes.isEmpty() && !it.watched },
                         WatchlistFilter.WATCHED to collectionItems.count { it.watched }
-                    )
-                    val labels = mapOf(
-                        WatchlistFilter.ALL to R.string.watchlist_filter_all,
-                        WatchlistFilter.ON_NETFLIX to R.string.watchlist_filter_available,
-                        WatchlistFilter.WAITING to R.string.watchlist_filter_waiting,
-                        WatchlistFilter.WATCHED to R.string.watchlist_filter_watched
                     )
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
@@ -1146,12 +1148,18 @@ fun WatchlistScreen(
                     ) {
                         items(WatchlistFilter.entries, key = { it.name }) { filter ->
                             val isSelected = filter == selectedFilter
+                            val labelRes = when (filter) {
+                                WatchlistFilter.ALL -> R.string.watchlist_filter_all
+                                WatchlistFilter.ON_NETFLIX -> R.string.watchlist_filter_available
+                                WatchlistFilter.WAITING -> R.string.watchlist_filter_waiting
+                                WatchlistFilter.WATCHED -> R.string.watchlist_filter_watched
+                            }
                             FilterChip(
                                 selected = isSelected,
                                 onClick = { onFilterSelected(filter) },
                                 label = {
                                     Text(
-                                        text = "${stringResource(labels[filter]!!)} (${counts[filter] ?: 0})",
+                                        text = "${stringResource(labelRes)} (${counts[filter] ?: 0})",
                                         style = MaterialTheme.typography.labelLarge
                                     )
                                 },
@@ -1207,7 +1215,7 @@ fun WatchlistScreen(
                     item(key = "watchlist_error") {
                         ErrorStateCard(
                             message = uiState.message,
-                            onRetry = onCheckAlertsNow,
+                            onRetry = onRetryWatchlist,
                             modifier = Modifier.padding(horizontal = 16.dp)
                         )
                     }
@@ -1215,6 +1223,9 @@ fun WatchlistScreen(
 
                 is WatchlistUiState.Success -> {
                     if (filteredItems.isEmpty()) {
+                        val allMovedToWatched = selectedFilter == WatchlistFilter.ALL &&
+                            collectionItems.isNotEmpty() &&
+                            collectionItems.all { it.watched }
                         item(key = "watchlist_empty") {
                             Surface(
                                 modifier = Modifier
@@ -1232,22 +1243,52 @@ fun WatchlistScreen(
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.BookmarkBorder,
+                                        imageVector = if (allMovedToWatched) {
+                                            Icons.Rounded.CheckCircle
+                                        } else {
+                                            Icons.Rounded.BookmarkBorder
+                                        },
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = if (allMovedToWatched) {
+                                            MaterialTheme.colorScheme.secondary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
                                         modifier = Modifier.size(40.dp)
                                     )
                                     Text(
-                                        text = stringResource(R.string.watchlist_empty_title),
+                                        text = stringResource(
+                                            if (allMovedToWatched) {
+                                                R.string.watchlist_all_caught_up_title
+                                            } else {
+                                                R.string.watchlist_empty_title
+                                            }
+                                        ),
                                         style = MaterialTheme.typography.titleMedium,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = stringResource(R.string.watchlist_empty_subtitle),
+                                        text = stringResource(
+                                            if (allMovedToWatched) {
+                                                R.string.watchlist_all_caught_up_subtitle
+                                            } else {
+                                                R.string.watchlist_empty_subtitle
+                                            }
+                                        ),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         textAlign = TextAlign.Center
                                     )
+                                    if (allMovedToWatched) {
+                                        FilledTonalButton(
+                                            onClick = { onFilterSelected(WatchlistFilter.WATCHED) },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("watchlist_jump_to_watched_button")
+                                        ) {
+                                            Text(text = stringResource(R.string.watchlist_view_watched_cta))
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1278,8 +1319,8 @@ fun WatchlistScreen(
                                 WatchlistItemCard(
                                     item = item,
                                     rottenTomatoesRating = watchlistRatings[item.titleId.ifBlank { item.id }],
-                                    hasCustomLists = customWatchlists.isNotEmpty(),
-                                    showNextWatchAction = displayPreferences.showNextWatchSuggestions,
+                                    hasCustomLists = assignableCustomWatchlists.isNotEmpty(),
+                                    showNextWatchAction = displayPreferences.effectiveNextWatchSuggestions,
                                     onClick = { onTitleClick(item) },
                                     onToggleAlert = { onToggleAlert(item) },
                                     onToggleWatched = {
@@ -1310,8 +1351,8 @@ fun WatchlistScreen(
                             WatchlistItemCard(
                                 item = item,
                                 rottenTomatoesRating = watchlistRatings[item.titleId.ifBlank { item.id }],
-                                hasCustomLists = customWatchlists.isNotEmpty(),
-                                showNextWatchAction = displayPreferences.showNextWatchSuggestions,
+                                hasCustomLists = assignableCustomWatchlists.isNotEmpty(),
+                                showNextWatchAction = displayPreferences.effectiveNextWatchSuggestions,
                                 onClick = { onTitleClick(item) },
                                 onToggleAlert = { onToggleAlert(item) },
                                 onToggleWatched = {
@@ -1336,7 +1377,7 @@ fun WatchlistScreen(
                     }
 
                     // Suggested Next Watch Section for Completed (Watched) Movies & Series
-                    if (displayPreferences.showNextWatchSuggestions && activeNextWatchItem != null) {
+                    if (displayPreferences.effectiveNextWatchSuggestions && activeNextWatchItem != null) {
                         item(key = "watchlist_next_watch") {
                             Spacer(modifier = Modifier.height(4.dp))
                             NextWatchSection(
@@ -1357,7 +1398,7 @@ fun WatchlistScreen(
                     }
 
                     // Personalized AI Watchlist Recommendations Section
-                    if (displayPreferences.showWatchlistRecommendations) {
+                    if (displayPreferences.effectiveWatchlistRecommendations) {
                         item(key = "watchlist_recommendations") {
                             Spacer(modifier = Modifier.height(6.dp))
                             PersonalizedRecommendationsSection(
@@ -1420,7 +1461,7 @@ fun WatchlistScreen(
         val freshTarget = allItems.firstOrNull { it.id == target.id } ?: target
         AssignCustomListsDialog(
             item = freshTarget,
-            customLists = customWatchlists,
+            customLists = assignableCustomWatchlists,
             onToggleList = { listId -> onToggleItemInCustomList(freshTarget, listId) },
             onDismiss = { assignListsTargetItem = null }
         )
@@ -1476,7 +1517,7 @@ private fun WatchlistAutoSortBar(
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Sort,
+                        imageVector = Icons.AutoMirrored.Rounded.Sort,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.secondary,
                         modifier = Modifier.size(16.dp)

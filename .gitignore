@@ -20,5 +20,8 @@ debug.keystore
 app/src/main/res/values/ci_fallback_google_services.xml
 Watcher.apk
 release_notes.md
+.aistudio/
+.build-outputs/
+*.hprof
 
 

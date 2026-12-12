@@ -21,7 +21,7 @@ import java.util.concurrent.ConcurrentHashMap
 private const val TAG = "StreamingRepository"
 
 class StreamingRepository(
-    private val client: JustWatchClient = JustWatchClient(),
+    private val client: JustWatchClient = sharedJustWatchClient,
     private val rottenTomatoesClient: RottenTomatoesClient = sharedRottenTomatoesClient
 ) {
     private val availabilityCache = ConcurrentHashMap<String, GlobalAvailabilityReport>()
@@ -198,8 +198,9 @@ class StreamingRepository(
             }
         }
 
-        if (accumulated.isEmpty() && lastError != null) {
-            throw lastError!!
+        val terminalError = lastError
+        if (accumulated.isEmpty() && terminalError != null) {
+            throw terminalError
         }
 
         val finalReport = GlobalAvailabilityReport(
@@ -224,6 +225,8 @@ class StreamingRepository(
     ): Flow<GlobalAvailabilityReport> = scanGlobalStreamingAvailability(title, forceRefresh)
 
     companion object {
-        val sharedRottenTomatoesClient: RottenTomatoesClient = RottenTomatoesClient()
+        val sharedJustWatchClient: JustWatchClient by lazy { JustWatchClient() }
+        val sharedRottenTomatoesClient: RottenTomatoesClient by lazy { RottenTomatoesClient() }
+        val shared: StreamingRepository by lazy { StreamingRepository() }
     }
 }

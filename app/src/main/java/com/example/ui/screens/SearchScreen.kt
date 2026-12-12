@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -27,6 +28,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.History
@@ -87,6 +90,8 @@ import com.example.ui.components.MediaFilterRow
 import com.example.ui.components.TitleListCard
 import com.example.ui.components.TitleListSkeleton
 import com.example.ui.components.TitlePosterGridCard
+import com.example.ui.components.liquidGlassContainerColor
+import com.example.ui.components.liquidGlassOverlay
 import com.example.ui.components.luxuryHairlineBorder
 import com.example.ui.components.sPenHoverGlow
 import com.example.ui.viewmodel.SearchTabState
@@ -113,6 +118,7 @@ fun SearchScreen(
     onClearRecentSearches: () -> Unit,
     onOpenHomeRegionPicker: () -> Unit,
     onOpenDisplaySettings: () -> Unit,
+    onOpenAiChat: () -> Unit,
     onTitleClick: (StreamingTitle) -> Unit,
     onToggleWatchlist: (StreamingTitle) -> Unit,
     onRetry: () -> Unit,
@@ -147,8 +153,10 @@ fun SearchScreen(
             item(key = "hero_header") {
                 AtlasHeroHeader(
                     homeCountry = homeCountry,
+                    aiAssistantEnabled = displayPreferences.aiAssistantEnabled,
                     onOpenHomeRegionPicker = onOpenHomeRegionPicker,
-                    onOpenDisplaySettings = onOpenDisplaySettings
+                    onOpenDisplaySettings = onOpenDisplaySettings,
+                    onOpenAiChat = onOpenAiChat
                 )
             }
 
@@ -207,12 +215,18 @@ fun SearchScreen(
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = MaterialTheme.colorScheme.secondary,
                             unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            focusedContainerColor = liquidGlassContainerColor(
+                                MaterialTheme.colorScheme.surfaceContainerLow,
+                                elevated = true
+                            ),
+                            unfocusedContainerColor = liquidGlassContainerColor(
+                                MaterialTheme.colorScheme.surfaceContainerLow
+                            ),
                             cursorColor = MaterialTheme.colorScheme.secondary
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .liquidGlassOverlay(shape = RoundedCornerShape(22.dp), highlighted = false)
                             .testTag("title_search_input")
                     )
 
@@ -257,6 +271,19 @@ fun SearchScreen(
                 }
             }
 
+            // Conversational Watcher AI Concierge Banner
+            if (!state.isSearchActive && displayPreferences.aiAssistantEnabled) {
+                item(key = "ask_watcher_ai_banner") {
+                    AskWatcherAiBanner(
+                        onClick = {
+                            focusManager.clearFocus()
+                            onOpenAiChat()
+                        },
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                }
+            }
+
             // Recent Searches (when idle and history exists)
             if (!state.isSearchActive && recentSearches.isNotEmpty()) {
                 item(key = "recent_searches") {
@@ -289,7 +316,9 @@ fun SearchScreen(
                             }
                             TextButton(
                                 onClick = onClearRecentSearches,
-                                modifier = Modifier.testTag("clear_recent_searches_button")
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("clear_recent_searches_button")
                             ) {
                                 Text(
                                     text = stringResource(R.string.clear_recent),
@@ -348,7 +377,9 @@ fun SearchScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = stringResource(R.string.search_results_header),
+                                text = state.detectedGenre?.let { genre ->
+                                    stringResource(R.string.search_genre_results_header, genre.label)
+                                } ?: stringResource(R.string.search_results_header),
                                 style = MaterialTheme.typography.titleLarge,
                                 color = MaterialTheme.colorScheme.onBackground
                             )
@@ -821,26 +852,130 @@ private fun CompactFilterDropdownPill(
 }
 
 @Composable
+private fun AskWatcherAiBanner(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val cardShape = RoundedCornerShape(18.dp)
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .sPenHoverGlow(shape = cardShape)
+            .liquidGlassOverlay(shape = cardShape, highlighted = true)
+            .clickable(onClick = onClick)
+            .minimumInteractiveComponentSize()
+            .testTag("search_ai_chat_banner"),
+        shape = cardShape,
+        color = liquidGlassContainerColor(MaterialTheme.colorScheme.surfaceContainerLow, elevated = true),
+        border = luxuryHairlineBorder(highlighted = true)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.25f),
+                            Color.Transparent
+                        )
+                    )
+                )
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                border = BorderStroke(
+                    0.85.dp,
+                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier
+                        .padding(9.dp)
+                        .size(20.dp)
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.search_ask_ai_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = stringResource(R.string.search_ask_ai_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(11.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                border = BorderStroke(
+                    0.75.dp,
+                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.65f)
+                )
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.search_ask_ai_cta),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = stringResource(R.string.search_ask_ai_cd),
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun AtlasHeroHeader(
     homeCountry: NetflixCountry,
+    aiAssistantEnabled: Boolean,
     onOpenHomeRegionPicker: () -> Unit,
-    onOpenDisplaySettings: () -> Unit
+    onOpenDisplaySettings: () -> Unit,
+    onOpenAiChat: () -> Unit
 ) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(268.dp)
+            .heightIn(min = 268.dp)
     ) {
         Image(
             painter = painterResource(id = R.drawable.img_atlas_hero_1796351580585),
             contentDescription = stringResource(R.string.hero_banner_cd),
             contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier.matchParentSize()
         )
 
         Box(
             modifier = Modifier
-                .fillMaxSize()
+                .matchParentSize()
                 .background(
                     Brush.verticalGradient(
                         0.0f to Color.Black.copy(alpha = 0.80f),
@@ -853,7 +988,8 @@ private fun AtlasHeroHeader(
 
         Column(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
+                .heightIn(min = 268.dp)
                 .statusBarsPadding()
                 .displayCutoutPadding()
                 .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -896,6 +1032,33 @@ private fun AtlasHeroHeader(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    if (aiAssistantEnabled) {
+                        val aiShape = RoundedCornerShape(14.dp)
+                        Surface(
+                            modifier = Modifier
+                                .sPenHoverGlow(shape = aiShape)
+                                .clip(aiShape)
+                                .clickable(onClick = onOpenAiChat)
+                                .minimumInteractiveComponentSize()
+                                .testTag("search_header_ai_chat_button"),
+                            shape = aiShape,
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.88f),
+                            border = luxuryHairlineBorder(highlighted = true)
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = stringResource(R.string.search_ask_ai_cd),
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
                     val tuneShape = RoundedCornerShape(14.dp)
                     Surface(
                         modifier = Modifier
@@ -952,7 +1115,7 @@ private fun AtlasHeroHeader(
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "GLOBAL STREAMING ATLAS",
+                    text = stringResource(R.string.hero_eyebrow),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.secondary,
                     letterSpacing = 1.8.sp

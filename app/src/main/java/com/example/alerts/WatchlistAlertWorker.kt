@@ -45,14 +45,17 @@ class WatchlistAlertWorker(
             LocalWatchlistRepository(applicationContext)
         }
 
-        val streamingRepository = StreamingRepository()
+        val streamingRepository = StreamingRepository.shared
 
         val items = dataSource.fetchWatchlistOnce().getOrElse { error ->
             Log.w(WORKER_TAG, "Failed to load watchlist for background check", error)
             return Result.retry()
         }
 
-        val activeAlertItems = items.filter { it.alertEnabled && !it.watched }
+        val activeAlertItems = items
+            .filter { it.alertEnabled && !it.watched }
+            .sortedBy { it.lastCheckedAt?.toDate()?.time ?: 0L }
+            .take(MAX_ITEMS_PER_BACKGROUND_RUN)
         if (activeAlertItems.isEmpty()) {
             return Result.success()
         }
@@ -97,24 +100,30 @@ class WatchlistAlertWorker(
 
         return Result.success()
     }
+    companion object {
+        private const val MAX_ITEMS_PER_BACKGROUND_RUN = 8
+    }
 }
 
 object WatchlistAlertScheduler {
     fun schedulePeriodicChecks(context: Context) {
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
+            .setRequiresBatteryNotLow(true)
             .build()
 
         val request = PeriodicWorkRequestBuilder<WatchlistAlertWorker>(
-            repeatInterval = 6,
-            repeatIntervalTimeUnit = TimeUnit.HOURS
+            repeatInterval = 12,
+            repeatIntervalTimeUnit = TimeUnit.HOURS,
+            flexTimeInterval = 2,
+            flexTimeIntervalUnit = TimeUnit.HOURS
         )
             .setConstraints(constraints)
             .build()
 
         WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
             PERIODIC_WORK_NAME,
-            ExistingPeriodicWorkPolicy.KEEP,
+            ExistingPeriodicWorkPolicy.UPDATE,
             request
         )
     }

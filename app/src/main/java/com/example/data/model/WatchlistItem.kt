@@ -126,19 +126,19 @@ data class CustomWatchlist(
     }
 
     fun matches(item: WatchlistItem): Boolean {
+        val isExplicitlyPinned = id.isNotBlank() && id in item.customListIds
         val scope = resolvedMediaScope()
         val mediaMatches = when (scope) {
             WatchlistMediaScope.ALL -> true
             WatchlistMediaScope.MOVIE -> item.resolvedMediaType() == MediaType.MOVIE
             WatchlistMediaScope.SERIES -> item.resolvedMediaType() == MediaType.SERIES
         }
-        if (!mediaMatches) return false
-
-        val isExplicitlyPinned = id.isNotBlank() && id in item.customListIds
 
         return when (resolvedKind()) {
+            CustomWatchlistKind.CUSTOM -> isExplicitlyPinned
             CustomWatchlistKind.GENRE -> {
                 if (isExplicitlyPinned) return true
+                if (!mediaMatches) return false
                 val targetGenre = genreFilter?.trim().orEmpty()
                 if (targetGenre.isBlank()) true
                 else item.genres.any { genre ->
@@ -148,12 +148,11 @@ data class CustomWatchlist(
                 }
             }
             CustomWatchlistKind.RATED_WATCHED -> {
-                if (!item.watched) return false
+                if (!mediaMatches || !item.watched) return false
                 val minRating = resolvedMinUserRating()
                 if (minRating == null) true
                 else (item.resolvedUserRating() ?: -1.0) >= minRating
             }
-            CustomWatchlistKind.CUSTOM -> isExplicitlyPinned
         }
     }
 

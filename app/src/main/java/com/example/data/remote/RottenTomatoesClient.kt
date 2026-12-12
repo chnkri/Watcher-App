@@ -68,10 +68,10 @@ class RottenTomatoesClient(
                 var resolved = searchMatch?.rating
                 val pageUrl = searchMatch?.url ?: buildCandidateSlugUrl(title, mediaType)
 
-                val needsDeepFetch = pageUrl != null && (
+                val needsDeepFetch = includeDeepScorecard && (
                     resolved == null ||
                         resolved.tomatometerPercent == null ||
-                        (includeDeepScorecard && resolved.audiencePercent == null)
+                        resolved.audiencePercent == null
                     )
 
                 if (needsDeepFetch && pageUrl != null) {
@@ -404,10 +404,6 @@ class RottenTomatoesClient(
             RegexOption.DOT_MATCHES_ALL
         )
 
-        fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .build()
+        fun defaultOkHttpClient(): OkHttpClient = NetworkClients.rottenTomatoesClient
     }
 }

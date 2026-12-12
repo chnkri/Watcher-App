@@ -11,6 +11,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -32,13 +35,13 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Insights
-import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Insights
-import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -56,6 +59,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -70,7 +74,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -103,17 +109,25 @@ import com.example.data.repository.WatchlistRepository
 import com.example.ui.components.DisplaySettingsDialog
 import com.example.ui.components.HomeRegionPickerDialog
 import com.example.ui.components.ImportSharedWatchlistDialog
+import com.example.ui.components.LocalLiquidGlassIntensity
+import com.example.ui.components.liquidGlassContainerColor
+import com.example.ui.components.liquidGlassOverlay
 import com.example.ui.components.luxuryHairlineBorder
 import com.example.ui.components.sPenHoverGlow
-import com.example.ui.screens.CountriesScreen
+import com.example.widget.WatchlistWidgetProvider
+import com.example.widget.WatchlistWidgetStore
+import kotlinx.coroutines.launch
+import com.example.ui.screens.AiChatScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.StatsScreen
 import com.example.ui.screens.TitleDetailScreen
 import com.example.ui.screens.WatchlistAuthScreen
 import com.example.ui.screens.WatchlistScreen
 import com.example.ui.theme.StreamAtlasTheme
+import com.example.ui.viewmodel.MovieChatViewModel
 import com.example.ui.viewmodel.RecommendationsUiState
 import com.example.ui.viewmodel.StreamAtlasViewModel
+import com.example.ui.viewmodel.WatchlistCollectionSelection
 import com.example.ui.viewmodel.WatchlistFilter
 import com.example.ui.viewmodel.WatchlistUiState
 import com.example.ui.viewmodel.WatchlistViewModel
@@ -125,14 +139,15 @@ import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.flow.flowOf
 
 private const val ROUTE_SEARCH = "search"
-private const val ROUTE_LIBRARIES = "libraries"
 private const val ROUTE_WATCHLIST = "watchlist"
 private const val ROUTE_STATS = "stats"
+private const val ROUTE_AI_CHAT = "ai_chat"
 private const val ROUTE_DETAIL = "title_detail"
 
 class MainActivity : ComponentActivity() {
     private var incomingShareUri by mutableStateOf<Uri?>(null)
     private var openWatchlistRequest by mutableStateOf(false)
+    private var incomingWidgetSourceKey by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -147,15 +162,15 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
 
         setContent {
-            StreamAtlasTheme {
-                StreamAtlasApp(
-                    openWatchlistInitially = openWatchlistInitially,
-                    incomingShareUri = incomingShareUri,
-                    onConsumeIncomingShareUri = { incomingShareUri = null },
-                    openWatchlistRequest = openWatchlistRequest,
-                    onConsumeOpenWatchlistRequest = { openWatchlistRequest = false }
-                )
-            }
+            StreamAtlasApp(
+                openWatchlistInitially = openWatchlistInitially,
+                incomingShareUri = incomingShareUri,
+                onConsumeIncomingShareUri = { incomingShareUri = null },
+                openWatchlistRequest = openWatchlistRequest,
+                onConsumeOpenWatchlistRequest = { openWatchlistRequest = false },
+                incomingWidgetSourceKey = incomingWidgetSourceKey,
+                onConsumeIncomingWidgetSourceKey = { incomingWidgetSourceKey = null }
+            )
         }
     }
 
@@ -170,7 +185,11 @@ class MainActivity : ComponentActivity() {
         if (WatchlistShareLinkCodec.isShareUri(dataUri)) {
             incomingShareUri = dataUri
         }
-        if (intent?.getBooleanExtra(NetflixAlertNotifier.EXTRA_OPEN_WATCHLIST, false) == true) {
+        val widgetSource = intent?.getStringExtra(WatchlistWidgetProvider.EXTRA_WIDGET_SOURCE_KEY)
+        if (!widgetSource.isNullOrBlank()) {
+            incomingWidgetSourceKey = widgetSource
+            openWatchlistRequest = true
+        } else if (intent?.getBooleanExtra(NetflixAlertNotifier.EXTRA_OPEN_WATCHLIST, false) == true) {
             openWatchlistRequest = true
         }
     }
@@ -183,7 +202,10 @@ fun StreamAtlasApp(
     onConsumeIncomingShareUri: () -> Unit = {},
     openWatchlistRequest: Boolean = false,
     onConsumeOpenWatchlistRequest: () -> Unit = {},
-    streamViewModel: StreamAtlasViewModel = viewModel()
+    incomingWidgetSourceKey: String? = null,
+    onConsumeIncomingWidgetSourceKey: () -> Unit = {},
+    streamViewModel: StreamAtlasViewModel = viewModel(),
+    movieChatViewModel: MovieChatViewModel = viewModel()
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -244,14 +266,14 @@ fun StreamAtlasApp(
                                 repository = WatchlistRepository(db),
                                 userId = user.uid
                             ),
-                            streamingRepository = StreamingRepository(),
+                            streamingRepository = StreamingRepository.shared,
                             appContext = app.applicationContext,
                             localMigrationSource = localRepo
                         )
                     } else {
                         WatchlistViewModel(
                             watchlistDataSource = localRepo,
-                            streamingRepository = StreamingRepository(),
+                            streamingRepository = StreamingRepository.shared,
                             appContext = app.applicationContext
                         )
                     }
@@ -259,39 +281,49 @@ fun StreamAtlasApp(
             }
         )
 
-        StreamAtlasShell(
-            streamViewModel = streamViewModel,
-            currentUser = user,
-            isFirebaseReady = isFirebaseReady,
-            watchlistViewModel = watchlistViewModel,
-            openWatchlistInitially = openWatchlistInitially,
-            openWatchlistRequest = openWatchlistRequest,
-            onConsumeOpenWatchlistRequest = onConsumeOpenWatchlistRequest,
-            pendingSharedPayload = pendingSharedPayload,
-            onShowSharedPayload = { pendingSharedPayload = it },
-            onDismissSharedPayload = { pendingSharedPayload = null },
-            incomingShareError = incomingShareError,
-            onConsumeIncomingShareError = { incomingShareError = null },
-            onSignOut = {
-                streamViewModel.setUseLocalWatchlist(true)
-                signOutUser(
-                    credentialManager = credentialManager,
-                    scope = scope
-                )
-            }
-        )
+        val activeDisplayPrefs by streamViewModel.displayPreferences.collectAsStateWithLifecycle()
+
+        StreamAtlasTheme(colorTheme = activeDisplayPrefs.colorTheme) {
+            StreamAtlasShell(
+                streamViewModel = streamViewModel,
+                movieChatViewModel = movieChatViewModel,
+                currentUser = user,
+                isFirebaseReady = isFirebaseReady,
+                watchlistViewModel = watchlistViewModel,
+                openWatchlistInitially = openWatchlistInitially,
+                openWatchlistRequest = openWatchlistRequest,
+                onConsumeOpenWatchlistRequest = onConsumeOpenWatchlistRequest,
+                incomingWidgetSourceKey = incomingWidgetSourceKey,
+                onConsumeIncomingWidgetSourceKey = onConsumeIncomingWidgetSourceKey,
+                pendingSharedPayload = pendingSharedPayload,
+                onShowSharedPayload = { pendingSharedPayload = it },
+                onDismissSharedPayload = { pendingSharedPayload = null },
+                incomingShareError = incomingShareError,
+                onConsumeIncomingShareError = { incomingShareError = null },
+                onSignOut = {
+                    streamViewModel.setUseLocalWatchlist(true)
+                    signOutUser(
+                        credentialManager = credentialManager,
+                        scope = scope
+                    )
+                }
+            )
+        }
     }
 }
 
 @Composable
 private fun StreamAtlasShell(
     streamViewModel: StreamAtlasViewModel,
+    movieChatViewModel: MovieChatViewModel,
     currentUser: FirebaseUser?,
     isFirebaseReady: Boolean,
     watchlistViewModel: WatchlistViewModel,
     openWatchlistInitially: Boolean,
     openWatchlistRequest: Boolean,
     onConsumeOpenWatchlistRequest: () -> Unit,
+    incomingWidgetSourceKey: String?,
+    onConsumeIncomingWidgetSourceKey: () -> Unit,
     pendingSharedPayload: SharedWatchlistPayload?,
     onShowSharedPayload: (SharedWatchlistPayload) -> Unit,
     onDismissSharedPayload: () -> Unit,
@@ -299,12 +331,13 @@ private fun StreamAtlasShell(
     onConsumeIncomingShareError: () -> Unit,
     onSignOut: () -> Unit
 ) {
+    val shellContext = LocalContext.current
+    val shellScope = rememberCoroutineScope()
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: ROUTE_SEARCH
 
     val searchState by streamViewModel.searchTabState.collectAsStateWithLifecycle()
-    val librariesState by streamViewModel.librariesTabState.collectAsStateWithLifecycle()
     val detailState by streamViewModel.detailState.collectAsStateWithLifecycle()
     val homeCountry by streamViewModel.homeCountry.collectAsStateWithLifecycle()
     val recentSearches by streamViewModel.recentSearches.collectAsStateWithLifecycle()
@@ -321,10 +354,9 @@ private fun StreamAtlasShell(
     val feedbackMessage by watchlistViewModel.feedbackMessage.collectAsStateWithLifecycle()
     val isImportingSharedList by watchlistViewModel.isImportingSharedList.collectAsStateWithLifecycle()
     val watchlistRatings by watchlistViewModel.watchlistRatings.collectAsStateWithLifecycle()
-    val watchlistRuntimes by watchlistViewModel.watchlistRuntimes.collectAsStateWithLifecycle()
-    val isEnrichingRuntimes by watchlistViewModel.isEnrichingRuntimes.collectAsStateWithLifecycle()
     val recommendationsState by watchlistViewModel.recommendationsState.collectAsStateWithLifecycle()
     val nextWatchState by watchlistViewModel.nextWatchState.collectAsStateWithLifecycle()
+    val movieChatState by movieChatViewModel.uiState.collectAsStateWithLifecycle()
 
     val savedTitleIds: Set<String> = remember(watchlistState) {
         val items = (watchlistState as? WatchlistUiState.Success)?.items.orEmpty()
@@ -360,10 +392,11 @@ private fun StreamAtlasShell(
             ?: 0
     }
 
-    val showChrome = currentRoute == ROUTE_SEARCH ||
-        currentRoute == ROUTE_LIBRARIES ||
+    val showBottomBarChrome = currentRoute == ROUTE_SEARCH ||
         currentRoute == ROUTE_WATCHLIST ||
         currentRoute == ROUTE_STATS
+
+    val showRailChrome = showBottomBarChrome || currentRoute == ROUTE_AI_CHAT
 
     val navigateToTab: (String) -> Unit = { route ->
         navController.navigate(route) {
@@ -375,7 +408,43 @@ private fun StreamAtlasShell(
         }
     }
 
-    LaunchedEffect(openWatchlistRequest) {
+    LaunchedEffect(openWatchlistRequest, incomingWidgetSourceKey) {
+        if (!incomingWidgetSourceKey.isNullOrBlank()) {
+            when {
+                incomingWidgetSourceKey == WatchlistWidgetStore.SOURCE_MOVIES -> {
+                    watchlistViewModel.selectCollection(WatchlistCollectionSelection.Movies)
+                    watchlistViewModel.setFilter(WatchlistFilter.ALL)
+                }
+                incomingWidgetSourceKey == WatchlistWidgetStore.SOURCE_SERIES -> {
+                    watchlistViewModel.selectCollection(WatchlistCollectionSelection.Series)
+                    watchlistViewModel.setFilter(WatchlistFilter.ALL)
+                }
+                incomingWidgetSourceKey == WatchlistWidgetStore.SOURCE_STREAMING -> {
+                    watchlistViewModel.selectCollection(WatchlistCollectionSelection.All)
+                    watchlistViewModel.setFilter(WatchlistFilter.ON_NETFLIX)
+                }
+                incomingWidgetSourceKey == WatchlistWidgetStore.SOURCE_WAITING -> {
+                    watchlistViewModel.selectCollection(WatchlistCollectionSelection.All)
+                    watchlistViewModel.setFilter(WatchlistFilter.WAITING)
+                }
+                incomingWidgetSourceKey == WatchlistWidgetStore.SOURCE_WATCHED -> {
+                    watchlistViewModel.selectCollection(WatchlistCollectionSelection.All)
+                    watchlistViewModel.setFilter(WatchlistFilter.WATCHED)
+                }
+                incomingWidgetSourceKey.startsWith(WatchlistWidgetStore.CUSTOM_PREFIX) -> {
+                    val listId = incomingWidgetSourceKey.removePrefix(WatchlistWidgetStore.CUSTOM_PREFIX)
+                    if (listId.isNotBlank()) {
+                        watchlistViewModel.selectCollection(WatchlistCollectionSelection.Custom(listId))
+                        watchlistViewModel.setFilter(WatchlistFilter.ALL)
+                    }
+                }
+                else -> {
+                    watchlistViewModel.selectCollection(WatchlistCollectionSelection.All)
+                    watchlistViewModel.setFilter(WatchlistFilter.ALL)
+                }
+            }
+            onConsumeIncomingWidgetSourceKey()
+        }
         if (openWatchlistRequest) {
             navigateToTab(ROUTE_WATCHLIST)
             onConsumeOpenWatchlistRequest()
@@ -391,6 +460,9 @@ private fun StreamAtlasShell(
 
     val startRoute = if (openWatchlistInitially) ROUTE_WATCHLIST else ROUTE_SEARCH
 
+    CompositionLocalProvider(
+        LocalLiquidGlassIntensity provides displayPreferences.clampedGlassIntensity
+    ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavigationRail = maxWidth >= 600.dp
 
@@ -404,7 +476,7 @@ private fun StreamAtlasShell(
                     modifier = Modifier
                         .navigationBarsPadding()
                         .padding(
-                            bottom = if (showChrome && !useNavigationRail) 92.dp else 16.dp,
+                            bottom = if (showBottomBarChrome && !useNavigationRail) 92.dp else 16.dp,
                             start = 16.dp,
                             end = 16.dp
                         )
@@ -425,7 +497,7 @@ private fun StreamAtlasShell(
                     .padding(innerPadding)
             ) {
                 Row(modifier = Modifier.fillMaxSize()) {
-                    if (showChrome && useNavigationRail) {
+                    if (showRailChrome && useNavigationRail) {
                         NavigationRail(
                             containerColor = MaterialTheme.colorScheme.background,
                             modifier = Modifier
@@ -457,29 +529,6 @@ private fun StreamAtlasShell(
                                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                                 ),
                                 modifier = Modifier.testTag("rail_tab_search")
-                            )
-                            NavigationRailItem(
-                                selected = currentRoute == ROUTE_LIBRARIES,
-                                onClick = { navigateToTab(ROUTE_LIBRARIES) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (currentRoute == ROUTE_LIBRARIES) {
-                                            Icons.Rounded.Public
-                                        } else {
-                                            Icons.Outlined.Public
-                                        },
-                                        contentDescription = stringResource(R.string.nav_libraries)
-                                    )
-                                },
-                                label = { Text(text = stringResource(R.string.nav_libraries)) },
-                                colors = NavigationRailItemDefaults.colors(
-                                    selectedIconColor = MaterialTheme.colorScheme.onPrimary,
-                                    selectedTextColor = MaterialTheme.colorScheme.secondary,
-                                    indicatorColor = MaterialTheme.colorScheme.primary,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                ),
-                                modifier = Modifier.testTag("rail_tab_libraries")
                             )
                             NavigationRailItem(
                                 selected = currentRoute == ROUTE_WATCHLIST,
@@ -540,6 +589,35 @@ private fun StreamAtlasShell(
                                 ),
                                 modifier = Modifier.testTag("rail_tab_stats")
                             )
+                            if (displayPreferences.aiAssistantEnabled || currentRoute == ROUTE_AI_CHAT) {
+                                NavigationRailItem(
+                                    selected = currentRoute == ROUTE_AI_CHAT,
+                                    onClick = {
+                                        navController.navigate(ROUTE_AI_CHAT) {
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (currentRoute == ROUTE_AI_CHAT) {
+                                                Icons.Rounded.AutoAwesome
+                                            } else {
+                                                Icons.Outlined.AutoAwesome
+                                            },
+                                            contentDescription = stringResource(R.string.nav_ai_chat)
+                                        )
+                                    },
+                                    label = { Text(text = stringResource(R.string.nav_ai_chat)) },
+                                    colors = NavigationRailItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.onPrimary,
+                                        selectedTextColor = MaterialTheme.colorScheme.secondary,
+                                        indicatorColor = MaterialTheme.colorScheme.primary,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    modifier = Modifier.testTag("rail_tab_ai_chat")
+                                )
+                            }
                         }
                         VerticalDivider(
                             thickness = 0.75.dp,
@@ -550,6 +628,10 @@ private fun StreamAtlasShell(
                     NavHost(
                         navController = navController,
                         startDestination = startRoute,
+                        enterTransition = { fadeIn(animationSpec = tween(180)) },
+                        exitTransition = { fadeOut(animationSpec = tween(140)) },
+                        popEnterTransition = { fadeIn(animationSpec = tween(180)) },
+                        popExitTransition = { fadeOut(animationSpec = tween(140)) },
                         modifier = Modifier.weight(1f)
                     ) {
                     composable(ROUTE_SEARCH) {
@@ -570,6 +652,11 @@ private fun StreamAtlasShell(
                             onClearRecentSearches = streamViewModel::clearRecentSearches,
                             onOpenHomeRegionPicker = { showHomeRegionDialog = true },
                             onOpenDisplaySettings = { showDisplaySettingsDialog = true },
+                            onOpenAiChat = {
+                                navController.navigate(ROUTE_AI_CHAT) {
+                                    launchSingleTop = true
+                                }
+                            },
                             onTitleClick = openTitle,
                             onToggleWatchlist = { title ->
                                 if (currentUser == null) {
@@ -582,32 +669,6 @@ private fun StreamAtlasShell(
                                 )
                             },
                             onRetry = streamViewModel::retrySearchOrTrending
-                        )
-                    }
-
-                    composable(ROUTE_LIBRARIES) {
-                        CountriesScreen(
-                            state = librariesState,
-                            homeCountry = homeCountry,
-                            savedTitleIds = savedTitleIds,
-                            onCountrySelected = streamViewModel::onLibraryCountrySelected,
-                            onCountryFilterQueryChanged = streamViewModel::onLibraryCountrySearchChanged,
-                            onMediaFilterChanged = streamViewModel::onLibraryMediaFilterChanged,
-                            onServiceFilterChanged = streamViewModel::onLibraryServiceFilterChanged,
-                            onOpenHomeRegionPicker = { showHomeRegionDialog = true },
-                            onOpenDisplaySettings = { showDisplaySettingsDialog = true },
-                            onTitleClick = openTitle,
-                            onToggleWatchlist = { title ->
-                                if (currentUser == null) {
-                                    streamViewModel.setUseLocalWatchlist(true)
-                                }
-                                watchlistViewModel.toggleWatchlist(
-                                    title = title,
-                                    currentAvailableCodes = emptyList(),
-                                    hasScanned = false
-                                )
-                            },
-                            onRetry = streamViewModel::retryCountryLibrary
                         )
                     }
 
@@ -692,7 +753,8 @@ private fun StreamAtlasShell(
                                 onToggleWatched = watchlistViewModel::toggleWatched,
                                 onRemoveItem = watchlistViewModel::removeItem,
                                 onImportSharedList = onShowSharedPayload,
-                                onSignOutClick = onSignOut
+                                onSignOutClick = onSignOut,
+                                onRetryWatchlist = watchlistViewModel::retryLoadWatchlist
                             )
                         }
                     }
@@ -700,8 +762,6 @@ private fun StreamAtlasShell(
                     composable(ROUTE_STATS) {
                         StatsScreen(
                             uiState = watchlistState,
-                            watchlistRuntimes = watchlistRuntimes,
-                            isEnrichingRuntimes = isEnrichingRuntimes,
                             onTitleClick = { item ->
                                 watchlistViewModel.dismissNewAlert(item)
                                 val cachedRt = watchlistRatings[item.titleId.ifBlank { item.id }]
@@ -711,7 +771,78 @@ private fun StreamAtlasShell(
                                 )
                             },
                             onNavigateToSearch = { navigateToTab(ROUTE_SEARCH) },
-                            onNavigateToWatchlist = { navigateToTab(ROUTE_WATCHLIST) }
+                            onNavigateToWatchlist = { navigateToTab(ROUTE_WATCHLIST) },
+                            onRetryWatchlist = watchlistViewModel::retryLoadWatchlist
+                        )
+                    }
+
+                    composable(ROUTE_AI_CHAT) {
+                        val watchlistItems = (watchlistState as? WatchlistUiState.Success)?.items.orEmpty()
+                        AiChatScreen(
+                            uiState = movieChatState,
+                            isAiEnabled = displayPreferences.aiAssistantEnabled,
+                            savedTitleIds = savedTitleIds,
+                            homeCountry = homeCountry,
+                            watchlistCount = watchlistItems.size,
+                            onSetAiEnabled = { enabled ->
+                                if (!enabled) {
+                                    movieChatViewModel.cancelActiveRequest()
+                                }
+                                streamViewModel.updateDisplayPreferences(
+                                    displayPreferences.copy(aiAssistantEnabled = enabled)
+                                )
+                            },
+                            onSendMessage = { messageText ->
+                                movieChatViewModel.sendMessage(
+                                    rawMessage = messageText,
+                                    watchlistItems = watchlistItems,
+                                    customWatchlists = customWatchlists,
+                                    homeCountry = homeCountry,
+                                    isFirebaseReady = isFirebaseReady,
+                                    onExecuteWatchlistCommands = { batch ->
+                                        if (currentUser == null) {
+                                            streamViewModel.setUseLocalWatchlist(true)
+                                        }
+                                        watchlistViewModel.executeAiWatchlistCommands(batch)
+                                    }
+                                )
+                            },
+                            onRetryLastMessage = {
+                                movieChatViewModel.retryLastFailedMessage(
+                                    watchlistItems = watchlistItems,
+                                    customWatchlists = customWatchlists,
+                                    homeCountry = homeCountry,
+                                    isFirebaseReady = isFirebaseReady,
+                                    onExecuteWatchlistCommands = { batch ->
+                                        if (currentUser == null) {
+                                            streamViewModel.setUseLocalWatchlist(true)
+                                        }
+                                        watchlistViewModel.executeAiWatchlistCommands(batch)
+                                    }
+                                )
+                            },
+                            onToggleWatchlistContext = movieChatViewModel::toggleWatchlistContext,
+                            onClearConversation = movieChatViewModel::clearConversation,
+                            onDismissError = movieChatViewModel::dismissError,
+                            onTitleClick = openTitle,
+                            onToggleWatchlist = { title ->
+                                if (currentUser == null) {
+                                    streamViewModel.setUseLocalWatchlist(true)
+                                }
+                                watchlistViewModel.toggleWatchlist(
+                                    title = title,
+                                    currentAvailableCodes = emptyList(),
+                                    hasScanned = false
+                                )
+                            },
+                            onOpenCustomWatchlist = { listId ->
+                                watchlistViewModel.selectCollection(
+                                    WatchlistCollectionSelection.Custom(listId)
+                                )
+                                watchlistViewModel.setFilter(WatchlistFilter.ALL)
+                                navigateToTab(ROUTE_WATCHLIST)
+                            },
+                            onBackClick = { navController.popBackStack() }
                         )
                     }
 
@@ -769,7 +900,9 @@ private fun StreamAtlasShell(
                                     completedTitle = completedTitle,
                                     userRating = rating,
                                     countryCode = homeCountry.code,
-                                    forceRefresh = false
+                                    forceRefresh = false,
+                                    isWatched = savedItem?.watched == true,
+                                    excludeWatchlist = false
                                 )
                             },
                             onRefreshNextWatch = { completedTitle, rating ->
@@ -777,7 +910,9 @@ private fun StreamAtlasShell(
                                     completedTitle = completedTitle,
                                     userRating = rating,
                                     countryCode = homeCountry.code,
-                                    forceRefresh = true
+                                    forceRefresh = true,
+                                    isWatched = savedItem?.watched == true,
+                                    excludeWatchlist = false
                                 )
                             },
                             onNextWatchTitleClick = openTitle,
@@ -798,6 +933,7 @@ private fun StreamAtlasShell(
                             onProviderSelected = streamViewModel::onDetailProviderSelected,
                             onRegionSelected = streamViewModel::onDetailRegionSelected,
                             onCountrySearchChanged = streamViewModel::onDetailCountrySearchChanged,
+                            onToggleAvailableCountries = streamViewModel::toggleAvailableCountriesSection,
                             onToggleUnavailable = streamViewModel::toggleUnavailableSection,
                             onRetryScan = streamViewModel::retryAvailabilityScan
                         )
@@ -805,7 +941,7 @@ private fun StreamAtlasShell(
                     }
                 }
 
-                if (showChrome && !useNavigationRail) {
+                if (showBottomBarChrome && !useNavigationRail) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -814,7 +950,7 @@ private fun StreamAtlasShell(
                                 Brush.verticalGradient(
                                     colors = listOf(
                                         ComposeColor.Transparent,
-                                        ComposeColor.Black.copy(alpha = 0.88f)
+                                        MaterialTheme.colorScheme.background.copy(alpha = 0.90f)
                                     )
                                 )
                             ),
@@ -844,9 +980,27 @@ private fun StreamAtlasShell(
     if (showDisplaySettingsDialog) {
         DisplaySettingsDialog(
             preferences = displayPreferences,
-            onUpdatePreferences = streamViewModel::updateDisplayPreferences,
+            onUpdatePreferences = { updated ->
+                if (!updated.aiAssistantEnabled) {
+                    movieChatViewModel.cancelActiveRequest()
+                }
+                streamViewModel.updateDisplayPreferences(updated)
+            },
             onApplyMinimal = streamViewModel::applyMinimalMode,
             onApplyDetailed = streamViewModel::applyDetailedMode,
+            onAddHomeWidget = {
+                val pinned = WatchlistWidgetProvider.requestPinWidget(shellContext)
+                showDisplaySettingsDialog = false
+                shellScope.launch {
+                    snackbarHostState.showSnackbar(
+                        if (pinned) {
+                            shellContext.getString(R.string.widget_pin_requested_toast)
+                        } else {
+                            shellContext.getString(R.string.widget_pin_manual_hint)
+                        }
+                    )
+                }
+            },
             onDismiss = { showDisplaySettingsDialog = false }
         )
     }
@@ -872,6 +1026,7 @@ private fun StreamAtlasShell(
             onDismiss = onDismissSharedPayload
         )
     }
+    }
 }
 
 @Composable
@@ -880,14 +1035,19 @@ private fun FloatingOledNavBar(
     unreadAlertCount: Int,
     onNavigate: (String) -> Unit
 ) {
+    val barShape = RoundedCornerShape(30.dp)
     Surface(
         modifier = Modifier
             .navigationBarsPadding()
             .padding(horizontal = 14.dp, vertical = 12.dp)
             .widthIn(max = 460.dp)
-            .fillMaxWidth(),
-        shape = RoundedCornerShape(30.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+            .fillMaxWidth()
+            .liquidGlassOverlay(shape = barShape, highlighted = true),
+        shape = barShape,
+        color = liquidGlassContainerColor(
+            baseColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+            elevated = true
+        ),
         border = luxuryHairlineBorder(highlighted = true),
         shadowElevation = 16.dp
     ) {
@@ -906,16 +1066,6 @@ private fun FloatingOledNavBar(
                 badgeCount = 0,
                 testTagName = "nav_tab_search",
                 onClick = { onNavigate(ROUTE_SEARCH) },
-                modifier = Modifier.weight(1f)
-            )
-            FloatingNavTabItem(
-                label = stringResource(R.string.nav_libraries),
-                selected = currentRoute == ROUTE_LIBRARIES,
-                selectedIcon = Icons.Rounded.Public,
-                unselectedIcon = Icons.Outlined.Public,
-                badgeCount = 0,
-                testTagName = "nav_tab_libraries",
-                onClick = { onNavigate(ROUTE_LIBRARIES) },
                 modifier = Modifier.weight(1f)
             )
             FloatingNavTabItem(
@@ -956,7 +1106,7 @@ private fun FloatingNavTabItem(
     val pillShape = RoundedCornerShape(24.dp)
     val contentColor by animateColorAsState(
         targetValue = if (selected) {
-            MaterialTheme.colorScheme.onPrimary
+            MaterialTheme.colorScheme.onPrimaryContainer
         } else {
             MaterialTheme.colorScheme.onSurfaceVariant
         },
@@ -973,12 +1123,18 @@ private fun FloatingNavTabItem(
         label = "nav_container_color"
     )
 
+    val haptics = LocalHapticFeedback.current
     Surface(
         modifier = modifier
             .minimumInteractiveComponentSize()
             .sPenHoverGlow(shape = pillShape)
             .clip(pillShape)
-            .clickable(onClick = onClick)
+            .clickable {
+                if (!selected) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                onClick()
+            }
             .testTag(testTagName),
         shape = pillShape,
         color = containerColor,

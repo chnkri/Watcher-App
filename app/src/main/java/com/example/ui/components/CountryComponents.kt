@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.BasicAlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,13 +61,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.CountryAvailability
 import com.example.data.model.GlobalAvailabilityReport
 import com.example.data.model.NetflixCountry
 import com.example.data.model.NetflixCountryCatalog
 import com.example.data.model.OfferAccessType
+import com.example.data.model.SeasonStreamingInfo
 import com.example.data.model.StreamingProviderSummary
 import com.example.data.model.StreamingServiceOffer
 import com.example.data.model.VideoQuality
@@ -79,6 +82,8 @@ fun StreamingAppIcon(
     modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(6.dp)
+    var loadFailed by remember(iconUrl) { mutableStateOf(false) }
+
     Box(
         modifier = modifier
             .size(size)
@@ -86,23 +91,13 @@ fun StreamingAppIcon(
             .background(MaterialTheme.colorScheme.surfaceContainerHigh),
         contentAlignment = Alignment.Center
     ) {
-        if (!iconUrl.isNullOrBlank()) {
-            SubcomposeAsyncImage(
+        if (!iconUrl.isNullOrBlank() && !loadFailed) {
+            AsyncImage(
                 model = iconUrl,
                 contentDescription = providerName,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-                loading = {
-                    ShimmerBox(modifier = Modifier.fillMaxSize())
-                },
-                error = {
-                    Icon(
-                        imageVector = Icons.Rounded.LiveTv,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.size(size * 0.65f)
-                    )
-                }
+                onError = { loadFailed = true },
+                modifier = Modifier.fillMaxSize()
             )
         } else {
             Icon(
@@ -279,7 +274,12 @@ fun CountryAvailabilityRow(
     item: CountryAvailability,
     isHomeCountry: Boolean,
     onWatchClick: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    seasonEpisodeSummaryText: String? = null,
+    countrySeasons: List<SeasonStreamingInfo> = emptyList(),
+    isSelectedSeasonCountry: Boolean = false,
+    isLoadingCountrySeasons: Boolean = false,
+    onInspectCountrySeasons: (() -> Unit)? = null
 ) {
     Surface(
         modifier = modifier
@@ -373,6 +373,16 @@ fun CountryAvailabilityRow(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (!seasonEpisodeSummaryText.isNullOrBlank()) {
+                        Text(
+                            text = seasonEpisodeSummaryText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.92f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("country_season_episodes_${item.country.code}")
+                        )
+                    }
                 }
 
                 Surface(
@@ -405,6 +415,114 @@ fun CountryAvailabilityRow(
                         countryName = item.country.name,
                         countryCode = item.country.code,
                         onClick = { offer.watchUrl?.let(onWatchClick) }
+                    )
+                }
+            }
+
+            // Inline Season Episode & Platform Chips when this country is active for series seasons
+            if (isLoadingCountrySeasons) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                        .testTag("country_seasons_loading_${item.country.code}"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 1.75.dp,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                    Text(
+                        text = stringResource(R.string.seasons_loading),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else if (isSelectedSeasonCountry && countrySeasons.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("country_inline_seasons_${item.country.code}"),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.seasons_showing_in_country, item.country.name),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        countrySeasons.forEach { season ->
+                            val epLabel = season.episodeCount?.takeIf { it > 0 }?.let { eps ->
+                                if (eps == 1) {
+                                    stringResource(R.string.seasons_single_episode)
+                                } else {
+                                    stringResource(R.string.seasons_episodes_format, eps)
+                                }
+                            }
+                            val firstOffer = season.offers.firstOrNull()
+                            val chipText = buildString {
+                                append("S${season.seasonNumber}")
+                                if (epLabel != null) append(" • $epLabel")
+                                if (firstOffer != null) append(" • ${firstOffer.providerName}")
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(9.dp),
+                                color = if (season.offers.isNotEmpty()) {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainer
+                                },
+                                border = BorderStroke(
+                                    width = 0.65.dp,
+                                    color = if (season.offers.isNotEmpty()) {
+                                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant
+                                    }
+                                )
+                            ) {
+                                Text(
+                                    text = chipText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (season.offers.isNotEmpty()) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (onInspectCountrySeasons != null) {
+                val seasonBtnShape = RoundedCornerShape(10.dp)
+                Surface(
+                    shape = seasonBtnShape,
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.36f),
+                    border = BorderStroke(
+                        0.7.dp,
+                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(seasonBtnShape)
+                        .clickable(onClick = onInspectCountrySeasons)
+                        .testTag("country_seasons_btn_${item.country.code}")
+                ) {
+                    Text(
+                        text = stringResource(R.string.seasons_showing_in_country, item.country.name),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
             }
@@ -715,6 +833,7 @@ fun HomeRegionPickerDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
+                .widthIn(max = 520.dp)
                 .heightIn(max = 560.dp),
             shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surface,
@@ -789,6 +908,7 @@ fun HomeRegionPickerDialog(
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
                                 .sPenHoverGlow(shape = MaterialTheme.shapes.small)
                                 .clip(MaterialTheme.shapes.small)
                                 .clickable {

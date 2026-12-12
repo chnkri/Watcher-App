@@ -7,6 +7,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
+        android:name=".WatcherApplication"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
@@ -25,20 +26,16 @@
 
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <intent-filter>
+            <intent-filter android:autoVerify="false">
                 <action android:name="android.intent.action.VIEW" />
 
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
 
-                <data
-                    android:host="watcher.app"
-                    android:pathPrefix="/share"
-                    android:scheme="https" />
-                <data
-                    android:host="watcher.app"
-                    android:pathPrefix="/share"
-                    android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="watcher.app" />
+                <data android:pathPrefix="/share" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -51,6 +48,37 @@
                     android:scheme="watcher" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".widget.WatchlistWidgetConfigureActivity"
+            android:exported="true"
+            android:label="@string/widget_config_title"
+            android:theme="@style/Theme.MyApplication">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
+        <receiver
+            android:name=".widget.WatchlistWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.widget.ACTION_FLIP_NEXT" />
+                <action android:name="com.example.widget.ACTION_FLIP_PREV" />
+                <action android:name="com.example.widget.ACTION_WIDGET_ITEM_CLICK" />
+            </intent-filter>
+
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/watchlist_widget_info" />
+        </receiver>
+
+        <service
+            android:name=".widget.WatchlistWidgetService"
+            android:exported="false"
+            android:permission="android.permission.BIND_REMOTEVIEWS" />
     </application>
 
 </manifest>

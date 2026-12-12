@@ -73,7 +73,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -105,10 +105,13 @@ import com.example.ui.components.RottenTomatoesPill
 import com.example.ui.components.SeriesSeasonsSection
 import com.example.ui.components.StreamingAppsFilterBar
 import com.example.ui.components.TitlePosterThumbnail
+import com.example.ui.components.liquidGlassContainerColor
+import com.example.ui.components.liquidGlassOverlay
 import com.example.ui.components.luxuryHairlineBorder
 import com.example.ui.components.sPenHoverGlow
 import com.example.ui.viewmodel.AvailabilityUiState
 import com.example.ui.viewmodel.NextWatchUiState
+import com.example.ui.viewmodel.SeasonsUiState
 import com.example.ui.viewmodel.TitleDetailState
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -138,6 +141,7 @@ fun TitleDetailScreen(
     onProviderSelected: (String?) -> Unit,
     onRegionSelected: (WorldRegion) -> Unit,
     onCountrySearchChanged: (String) -> Unit,
+    onToggleAvailableCountries: () -> Unit,
     onToggleUnavailable: () -> Unit,
     onRetryScan: () -> Unit,
     modifier: Modifier = Modifier
@@ -187,8 +191,8 @@ fun TitleDetailScreen(
         }
     }
 
-    LaunchedEffect(title.id, isWatched, displayPreferences.showNextWatchSuggestions) {
-        if (isWatched && displayPreferences.showNextWatchSuggestions) {
+    LaunchedEffect(title.id, isWatched, displayPreferences.effectiveNextWatchSuggestions) {
+        if (displayPreferences.effectiveNextWatchSuggestions) {
             onEnsureNextWatch(title, userRating)
         }
     }
@@ -252,6 +256,19 @@ fun TitleDetailScreen(
                 it.country.name.lowercase().contains(q) || it.country.code.lowercase().contains(q)
             }
         }.sortedBy { it.country.name }
+    }
+
+    val loadedSeasonReport = (state.seasonsState as? SeasonsUiState.Loaded)?.report
+    val loadedSeasons = loadedSeasonReport?.seasons.orEmpty()
+    val episodeReferenceSeasons = remember(loadedSeasons, state.lastKnownSeasons) {
+        if (loadedSeasons.isNotEmpty()) loadedSeasons else state.lastKnownSeasons
+    }
+    val compactEpisodeBreakdown = remember(episodeReferenceSeasons) {
+        episodeReferenceSeasons.mapNotNull { season ->
+            val eps = season.episodeCount?.takeIf { it > 0 } ?: return@mapNotNull null
+            val unit = if (eps == 1) "ep" else "eps"
+            "S${season.seasonNumber}: $eps $unit"
+        }.joinToString(" • ").takeIf { it.isNotBlank() }
     }
 
     Box(
@@ -497,8 +514,8 @@ fun TitleDetailScreen(
                 }
             }
 
-            // Suggested Next Watch (shown automatically for watched/completed titles when enabled)
-            if (isWatched && displayPreferences.showNextWatchSuggestions) {
+            // Related Universe, Franchise & Next Watch Recommendations (shown for any clicked title when enabled)
+            if (displayPreferences.effectiveNextWatchSuggestions) {
                 item(key = "detail_next_watch") {
                     val scopedState = when (nextWatchState) {
                         is NextWatchUiState.Loading -> if (nextWatchState.sourceTitleId == title.id) nextWatchState else NextWatchUiState.Loading(title.id, title.title)
@@ -509,6 +526,10 @@ fun TitleDetailScreen(
                     NextWatchSection(
                         state = scopedState,
                         selectedSourceName = title.title,
+                        isCompletedContext = isWatched,
+                        isSeriesSource = title.mediaType == MediaType.SERIES,
+                        collapsible = true,
+                        initiallyExpanded = true,
                         savedTitleIds = savedTitleIds,
                         onRefresh = { onRefreshNextWatch(title, userRating) },
                         onPickClick = onNextWatchTitleClick,
@@ -634,6 +655,7 @@ fun TitleDetailScreen(
                 item(key = "series_seasons_breakdown") {
                     SeriesSeasonsSection(
                         seasonsState = state.seasonsState,
+                        fallbackSeasons = state.lastKnownSeasons,
                         selectedCountryCode = state.selectedSeasonCountryCode,
                         homeCountry = homeCountry,
                         availableCountries = activeReport?.availableCountries?.map { it.country }.orEmpty(),
@@ -749,27 +771,122 @@ fun TitleDetailScreen(
                     }
                 }
 
-                // Available Libraries Section
+                // Available Libraries Section (Collapsible)
                 if (filteredAvailable.isNotEmpty()) {
                     item(key = "available_header") {
-                        Text(
-                            text = "${stringResource(R.string.detail_available_countries)} (${filteredAvailable.size})",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        )
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp)
+                                    .liquidGlassOverlay(
+                                        shape = MaterialTheme.shapes.medium,
+                                        highlighted = state.showAvailableCountriesSection
+                                    ),
+                                shape = MaterialTheme.shapes.medium,
+                                color = liquidGlassContainerColor(MaterialTheme.colorScheme.surfaceContainerLow),
+                                border = luxuryHairlineBorder(highlighted = state.showAvailableCountriesSection)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(onClick = onToggleAvailableCountries)
+                                        .minimumInteractiveComponentSize()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                                        .testTag("toggle_available_countries"),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${stringResource(R.string.detail_available_countries)} (${filteredAvailable.size})",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Icon(
+                                        imageVector = if (state.showAvailableCountriesSection) {
+                                            Icons.Rounded.ExpandLess
+                                        } else {
+                                            Icons.Rounded.ExpandMore
+                                        },
+                                        contentDescription = stringResource(
+                                            if (state.showAvailableCountriesSection) {
+                                                R.string.section_collapse_cd
+                                            } else {
+                                                R.string.section_expand_cd
+                                            }
+                                        ),
+                                        tint = MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+                            }
+
+                            if (state.showAvailableCountriesSection &&
+                                title.mediaType == MediaType.SERIES &&
+                                episodeReferenceSeasons.any { (it.episodeCount ?: 0) > 0 }
+                            ) {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                    modifier = Modifier.testTag("detail_country_episodes_strip")
+                                ) {
+                                    items(episodeReferenceSeasons, key = { "ep_pill_${it.seasonNumber}" }) { season ->
+                                        val eps = season.episodeCount ?: return@items
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.42f),
+                                            border = BorderStroke(
+                                                0.7.dp,
+                                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f)
+                                            )
+                                        ) {
+                                            Text(
+                                                text = if (eps == 1) {
+                                                    "S${season.seasonNumber} • ${stringResource(R.string.seasons_single_episode)}"
+                                                } else {
+                                                    "S${season.seasonNumber} • ${stringResource(R.string.seasons_episodes_format, eps)}"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.secondary,
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
-                    items(
-                        items = filteredAvailable,
-                        key = { "avail_${it.country.code}" }
-                    ) { availability ->
-                        CountryAvailabilityRow(
-                            item = availability,
-                            isHomeCountry = availability.country.code == homeCountry.code,
-                            onWatchClick = openWatchUrl,
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        )
+                    if (state.showAvailableCountriesSection) {
+                        items(
+                            items = filteredAvailable,
+                            key = { "avail_${it.country.code}" }
+                        ) { availability ->
+                            val isSeries = title.mediaType == MediaType.SERIES
+                            val isSelectedCountry = isSeries &&
+                                loadedSeasonReport != null &&
+                                loadedSeasonReport.countryCode.equals(availability.country.code, ignoreCase = true)
+                            val isLoadingThisCountry = isSeries &&
+                                state.seasonsState is SeasonsUiState.Loading &&
+                                state.selectedSeasonCountryCode.equals(availability.country.code, ignoreCase = true)
+                            CountryAvailabilityRow(
+                                item = availability,
+                                isHomeCountry = availability.country.code == homeCountry.code,
+                                onWatchClick = openWatchUrl,
+                                seasonEpisodeSummaryText = if (isSeries) compactEpisodeBreakdown else null,
+                                countrySeasons = if (isSelectedCountry) loadedSeasons else emptyList(),
+                                isSelectedSeasonCountry = isSelectedCountry,
+                                isLoadingCountrySeasons = isLoadingThisCountry,
+                                onInspectCountrySeasons = if (isSeries) {
+                                    { onSeasonCountrySelected(availability.country.code) }
+                                } else {
+                                    null
+                                },
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+                        }
                     }
                 } else if (state.availabilityState is AvailabilityUiState.Loaded) {
                     item(key = "not_on_netflix_card") {
@@ -935,7 +1052,7 @@ private fun TitleHeroSection(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
-                    .blur(20.dp)
+                    .alpha(0.32f)
             )
         }
 
@@ -944,8 +1061,8 @@ private fun TitleHeroSection(
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0.0f to Color.Black.copy(alpha = 0.72f),
-                        0.45f to Color.Black.copy(alpha = 0.76f),
+                        0.0f to Color.Black.copy(alpha = 0.62f),
+                        0.45f to Color.Black.copy(alpha = 0.68f),
                         0.85f to Color.Black.copy(alpha = 0.94f),
                         1.0f to Color.Black
                     )
@@ -1183,7 +1300,7 @@ private fun ScanningProgressCard(
 
             Text(
                 text = if (foundSoFar > 0) {
-                    "Found in $foundSoFar countries so far…"
+                    stringResource(R.string.detail_scanning_found_so_far, foundSoFar)
                 } else {
                     stringResource(R.string.detail_scanning_subtitle)
                 },

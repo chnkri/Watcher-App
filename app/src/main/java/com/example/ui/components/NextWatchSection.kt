@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
@@ -53,14 +56,21 @@ import com.example.data.model.StreamingTitle
 import com.example.data.model.WatchlistItem
 import com.example.ui.viewmodel.NextWatchUiState
 
+import androidx.compose.runtime.saveable.rememberSaveable
+
 /**
- * Minimal, clean "Suggested Next Watch" card tailored to any completed (watched) movie or series.
- * Optionally includes a compact dropdown pill to switch between completed titles on the Watchlist screen.
+ * Curated "Similar Movies / Series & Universe" or "Suggested Next Watch" row tailored to a
+ * specific movie or TV series (including franchise installments, shared cinematic universes,
+ * same-author adaptations, and period pieces). Supports collapsible expand/collapse on detail screens.
  */
 @Composable
 fun NextWatchSection(
     state: NextWatchUiState,
     selectedSourceName: String,
+    isCompletedContext: Boolean = true,
+    isSeriesSource: Boolean = false,
+    collapsible: Boolean = false,
+    initiallyExpanded: Boolean = true,
     watchedChoices: List<WatchlistItem> = emptyList(),
     savedTitleIds: Set<String> = emptySet(),
     onSelectWatchedSource: ((WatchlistItem) -> Unit)? = null,
@@ -70,13 +80,30 @@ fun NextWatchSection(
     modifier: Modifier = Modifier
 ) {
     var pickerExpanded by remember { mutableStateOf(false) }
+    var isExpanded by rememberSaveable(selectedSourceName, collapsible) {
+        mutableStateOf(initiallyExpanded)
+    }
+
+    val eyebrowText = when {
+        isCompletedContext -> stringResource(R.string.next_watch_eyebrow)
+        isSeriesSource -> stringResource(R.string.similar_series_eyebrow)
+        else -> stringResource(R.string.similar_movies_eyebrow)
+    }
+    val headlineText = when {
+        isCompletedContext -> stringResource(R.string.next_watch_after_format, selectedSourceName)
+        isSeriesSource -> stringResource(R.string.similar_series_header, selectedSourceName)
+        else -> stringResource(R.string.similar_movies_header, selectedSourceName)
+    }
+    val picksCount = (state as? NextWatchUiState.Success)?.picks?.size
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .animateContentSize()
+            .liquidGlassOverlay(shape = MaterialTheme.shapes.large, highlighted = true)
             .testTag("next_watch_section"),
         shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = liquidGlassContainerColor(MaterialTheme.colorScheme.surfaceContainerLow, elevated = true),
         border = luxuryHairlineBorder(highlighted = true)
     ) {
         Column(
@@ -85,10 +112,19 @@ fun NextWatchSection(
                 .padding(vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Header row: Eyebrow + Source Title Picker + Refresh
+            // Header row: Eyebrow + Source Title Picker + Refresh + Optional Collapse Chevron
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(
+                        if (collapsible) {
+                            Modifier
+                                .clickable { isExpanded = !isExpanded }
+                                .testTag("next_watch_collapse_toggle")
+                        } else {
+                            Modifier
+                        }
+                    )
                     .padding(horizontal = 14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -108,7 +144,11 @@ fun NextWatchSection(
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = stringResource(R.string.next_watch_eyebrow),
+                            text = if (!isExpanded && picksCount != null && picksCount > 0) {
+                                "$eyebrowText ($picksCount)"
+                            } else {
+                                eyebrowText
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.secondary,
                             letterSpacing = 1.4.sp
@@ -121,13 +161,14 @@ fun NextWatchSection(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable { pickerExpanded = true }
+                                    .minimumInteractiveComponentSize()
                                     .padding(vertical = 2.dp)
                                     .testTag("next_watch_source_picker"),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
-                                    text = stringResource(R.string.next_watch_after_format, selectedSourceName),
+                                    text = headlineText,
                                     style = MaterialTheme.typography.titleSmall,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
@@ -168,7 +209,7 @@ fun NextWatchSection(
                         }
                     } else {
                         Text(
-                            text = stringResource(R.string.next_watch_after_format, selectedSourceName),
+                            text = headlineText,
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
@@ -177,89 +218,115 @@ fun NextWatchSection(
                     }
                 }
 
-                IconButton(
-                    onClick = onRefresh,
-                    enabled = state !is NextWatchUiState.Loading,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("next_watch_refresh_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = stringResource(R.string.recs_refresh_cd),
-                        tint = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            when (state) {
-                is NextWatchUiState.Idle,
-                is NextWatchUiState.Loading -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            color = MaterialTheme.colorScheme.secondary,
-                            strokeWidth = 2.dp
-                        )
-                        Text(
-                            text = stringResource(R.string.next_watch_loading, selectedSourceName),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                is NextWatchUiState.Error -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = state.message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        TextButton(
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isExpanded) {
+                        IconButton(
                             onClick = onRefresh,
-                            modifier = Modifier.testTag("next_watch_retry_button")
+                            enabled = state !is NextWatchUiState.Loading,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("next_watch_refresh_button")
                         ) {
-                            Text(
-                                text = stringResource(R.string.error_retry),
-                                style = MaterialTheme.typography.labelLarge
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = stringResource(R.string.recs_refresh_cd),
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    if (collapsible) {
+                        IconButton(
+                            onClick = { isExpanded = !isExpanded },
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Icon(
+                                imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = stringResource(
+                                    if (isExpanded) R.string.section_collapse_cd else R.string.section_expand_cd
+                                ),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
                 }
+            }
 
-                is NextWatchUiState.Success -> {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(state.picks, key = { it.title.id }) { pick ->
-                            val isSaved = pick.title.id in savedTitleIds ||
-                                WatchlistItem.sanitizeDocId(pick.title.id) in savedTitleIds
-                            NextWatchPickCard(
-                                pick = pick,
-                                isSaved = isSaved,
-                                onClick = { onPickClick(pick.title) },
-                                onSaveClick = { onSavePick(pick.title) }
+            AnimatedVisibility(visible = isExpanded) {
+                when (state) {
+                    is NextWatchUiState.Idle,
+                    is NextWatchUiState.Loading -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = MaterialTheme.colorScheme.secondary,
+                                strokeWidth = 2.dp
                             )
+                            Text(
+                                text = stringResource(
+                                    if (isCompletedContext) R.string.next_watch_loading else R.string.similar_titles_loading,
+                                    selectedSourceName
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    is NextWatchUiState.Error -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = state.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            TextButton(
+                                onClick = onRefresh,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("next_watch_retry_button")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.error_retry),
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                        }
+                    }
+
+                    is NextWatchUiState.Success -> {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(state.picks, key = { it.title.id }) { pick ->
+                                val isSaved = pick.title.id in savedTitleIds ||
+                                    WatchlistItem.sanitizeDocId(pick.title.id) in savedTitleIds
+                                NextWatchPickCard(
+                                    pick = pick,
+                                    isSaved = isSaved,
+                                    onClick = { onPickClick(pick.title) },
+                                    onSaveClick = { onSavePick(pick.title) }
+                                )
+                            }
                         }
                     }
                 }
@@ -279,11 +346,11 @@ private fun NextWatchPickCard(
     Surface(
         modifier = Modifier
             .width(232.dp)
-            .clip(MaterialTheme.shapes.medium)
+            .liquidGlassOverlay(shape = MaterialTheme.shapes.medium, highlighted = false)
             .clickable(onClick = onClick)
             .testTag("next_watch_pick_${title.id}"),
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        color = liquidGlassContainerColor(MaterialTheme.colorScheme.surfaceContainer),
         border = luxuryHairlineBorder()
     ) {
         Row(
@@ -316,36 +383,39 @@ private fun NextWatchPickCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    Surface(
-                        shape = CircleShape,
-                        color = if (isSaved) {
-                            MaterialTheme.colorScheme.secondaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        },
-                        border = BorderStroke(
-                            0.6.dp,
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-                        ),
+                    IconButton(
+                        onClick = onSaveClick,
                         modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onSaveClick)
+                            .minimumInteractiveComponentSize()
                             .testTag("next_watch_save_${title.id}")
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (isSaved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkAdd,
-                                contentDescription = stringResource(
-                                    if (isSaved) R.string.recs_saved_cd else R.string.recs_save_cd
-                                ),
-                                tint = if (isSaved) {
-                                    MaterialTheme.colorScheme.secondary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier.size(16.dp)
-                            )
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isSaved) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            border = BorderStroke(
+                                0.6.dp,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                            ),
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isSaved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkAdd,
+                                    contentDescription = stringResource(
+                                        if (isSaved) R.string.recs_saved_cd else R.string.recs_save_cd
+                                    ),
+                                    tint = if (isSaved) {
+                                        MaterialTheme.colorScheme.secondary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
                 }

@@ -65,7 +65,7 @@ class JustWatchClient(
             includeStreamingDefaultMonetization = query.isBlank() && resolvedPackages.isEmpty()
         )
 
-        val rawResults = fetchPopularTitlesWithFilterFallback(
+        val (rawResults, serverFilteredByGenre) = fetchPopularTitlesWithFilterFallback(
             countryCode = normalizedCountry,
             limit = fetchLimit,
             filterJson = filterObj
@@ -75,7 +75,8 @@ class JustWatchClient(
             genre = genre,
             minImdbScore = minImdbScore,
             limit = limit,
-            sortByImdbWhenFiltered = query.isBlank()
+            sortByImdbWhenFiltered = query.isBlank(),
+            serverFilteredByGenre = serverFilteredByGenre
         )
     }
 
@@ -105,7 +106,7 @@ class JustWatchClient(
             includeStreamingDefaultMonetization = resolvedPackages.isEmpty()
         )
 
-        val rawResults = fetchPopularTitlesWithFilterFallback(
+        val (rawResults, serverFilteredByGenre) = fetchPopularTitlesWithFilterFallback(
             countryCode = normalizedCountry,
             limit = fetchLimit,
             filterJson = filterObj
@@ -115,7 +116,8 @@ class JustWatchClient(
             genre = genre,
             minImdbScore = minImdbScore,
             limit = limit,
-            sortByImdbWhenFiltered = hasRatingFilter
+            sortByImdbWhenFiltered = hasRatingFilter,
+            serverFilteredByGenre = serverFilteredByGenre
         )
     }
 
@@ -149,9 +151,7 @@ class JustWatchClient(
                         runtime
                       }
                       seasons {
-                        content(country: US, language: en) {
-                          episodeCount
-                        }
+                        totalEpisodeCount
                       }
                     }
                   }
@@ -191,8 +191,10 @@ class JustWatchClient(
             if (seasonsArray != null && seasonsArray.length() > 0) {
                 var totalEpisodes = 0
                 for (i in 0 until seasonsArray.length()) {
-                    val seasonContent = seasonsArray.optJSONObject(i)?.optJSONObject("content")
-                    val epCount = seasonContent?.optInt("episodeCount", 0)?.takeIf { it in 1..200 } ?: 8
+                    val seasonObj = seasonsArray.optJSONObject(i)
+                    val epCount = seasonObj?.optInt("totalEpisodeCount", 0)?.takeIf { it in 1..200 }
+                        ?: seasonObj?.optJSONObject("content")?.optInt("episodeCount", 0)?.takeIf { it in 1..200 }
+                        ?: 8
                     totalEpisodes += epCount
                 }
                 if (totalEpisodes > 0) {
@@ -256,14 +258,20 @@ class JustWatchClient(
         genre: DiscoveryGenre,
         minImdbScore: Double?,
         limit: Int,
-        sortByImdbWhenFiltered: Boolean
+        sortByImdbWhenFiltered: Boolean,
+        serverFilteredByGenre: Boolean = false
     ): List<StreamingTitle> {
         var result = titles
         if (genre != DiscoveryGenre.ALL) {
             val hasGenreMetadata = result.any { it.genres.isNotEmpty() }
             if (hasGenreMetadata) {
-                result = result.filter { title ->
+                val matched = result.filter { title ->
                     title.genres.isEmpty() || genre.matchesGenres(title.genres)
+                }
+                if (matched.isNotEmpty()) {
+                    result = matched
+                } else if (!serverFilteredByGenre) {
+                    result = emptyList()
                 }
             }
         }
@@ -332,6 +340,8 @@ class JustWatchClient(
                 countryPackagesCache[code] = parsed
             }
             parsed
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Unable to resolve live JustWatch packages for $code", e)
             emptyList()
@@ -342,40 +352,96 @@ class JustWatchClient(
         countryCode: String,
         limit: Int,
         filterJson: JSONObject
-    ): List<StreamingTitle> {
-        return try {
+    ): Pair<List<StreamingTitle>, Boolean> {
+        val requestedGenre = filterJson.has("genres")
+        val initial = try {
             fetchPopularTitles(
                 countryCode = countryCode,
                 limit = limit,
                 filterJson = filterJson
             )
         } catch (e: IOException) {
-            var currentFilter = JSONObject(filterJson.toString())
-            if (currentFilter.has("imdbScore")) {
-                Log.w(TAG, "Popular titles query with imdbScore failed; retrying with client-side rating filter", e)
-                currentFilter.remove("imdbScore")
-                try {
-                    return fetchPopularTitles(
-                        countryCode = countryCode,
-                        limit = maxOf(limit, 80),
-                        filterJson = currentFilter
-                    )
-                } catch (retryError: IOException) {
-                    if (!currentFilter.has("genres")) throw retryError
-                }
+            return retryPopularTitlesAfterFailure(
+                countryCode = countryCode,
+                limit = limit,
+                originalFilter = filterJson,
+                originalError = e
+            )
+        }
+
+        if (initial.isNotEmpty()) {
+            return initial to requestedGenre
+        }
+
+        // Server returned 200 OK with 0 titles — progressively relax overly restrictive filters.
+        val relaxed = JSONObject(filterJson.toString())
+        if (relaxed.has("monetizationTypes") && !relaxed.has("packages")) {
+            relaxed.remove("monetizationTypes")
+            val withoutMonetization = runCatching {
+                fetchPopularTitles(countryCode, maxOf(limit, 80), relaxed)
+            }.getOrDefault(emptyList())
+            if (withoutMonetization.isNotEmpty()) {
+                return withoutMonetization to relaxed.has("genres")
             }
-            if (currentFilter.has("genres")) {
-                Log.w(TAG, "Popular titles query with genres failed; retrying without genres filter", e)
-                currentFilter = JSONObject(currentFilter.toString()).apply { remove("genres") }
-                fetchPopularTitles(
+        }
+
+        if (relaxed.has("imdbScore")) {
+            relaxed.remove("imdbScore")
+            val withoutScore = runCatching {
+                fetchPopularTitles(countryCode, maxOf(limit, 90), relaxed)
+            }.getOrDefault(emptyList())
+            if (withoutScore.isNotEmpty()) {
+                return withoutScore to relaxed.has("genres")
+            }
+        }
+
+        if (relaxed.has("genres")) {
+            relaxed.remove("genres")
+            val withoutGenre = runCatching {
+                fetchPopularTitles(countryCode, maxOf(limit, 100), relaxed)
+            }.getOrDefault(emptyList())
+            if (withoutGenre.isNotEmpty()) {
+                return withoutGenre to false
+            }
+        }
+
+        return emptyList<StreamingTitle>() to false
+    }
+
+    private fun retryPopularTitlesAfterFailure(
+        countryCode: String,
+        limit: Int,
+        originalFilter: JSONObject,
+        originalError: IOException
+    ): Pair<List<StreamingTitle>, Boolean> {
+        var currentFilter = JSONObject(originalFilter.toString())
+        if (currentFilter.has("imdbScore")) {
+            Log.w(TAG, "Popular titles query with imdbScore failed; retrying with client-side rating filter", originalError)
+            currentFilter.remove("imdbScore")
+            try {
+                val res = fetchPopularTitles(
                     countryCode = countryCode,
                     limit = maxOf(limit, 80),
                     filterJson = currentFilter
                 )
-            } else {
-                throw e
+                if (res.isNotEmpty() || !currentFilter.has("genres")) {
+                    return res to currentFilter.has("genres")
+                }
+            } catch (retryError: IOException) {
+                if (!currentFilter.has("genres")) throw retryError
             }
         }
+        if (currentFilter.has("genres")) {
+            Log.w(TAG, "Popular titles query with genres failed; retrying without genres filter", originalError)
+            currentFilter = JSONObject(currentFilter.toString()).apply { remove("genres") }
+            val res = fetchPopularTitles(
+                countryCode = countryCode,
+                limit = maxOf(limit, 100),
+                filterJson = currentFilter
+            )
+            return res to false
+        }
+        throw originalError
     }
 
     private fun fetchPopularTitles(
@@ -462,35 +528,88 @@ class JustWatchClient(
         fallbackPath: String?
     ): SeriesSeasonReport = withContext(Dispatchers.IO) {
         val normalizedCountry = countryCode.uppercase(Locale.US)
-        val primaryResponse = executeShowSeasonsQuery(
-            nodeId = nodeId,
-            countryCode = normalizedCountry,
-            includeIcon = true,
-            includeDetails = true
-        )
-        val primarySeasons = parseShowSeasons(primaryResponse, fallbackPath, normalizedCountry)
-        if (primarySeasons != null) {
-            return@withContext SeriesSeasonReport(
-                titleId = nodeId,
+
+        // Tier 1: Full season query with totalEpisodeCount on Season, title, and provider icon
+        try {
+            val primaryResponse = executeShowSeasonsQuery(
+                nodeId = nodeId,
                 countryCode = normalizedCountry,
-                seasons = primarySeasons
+                includeIcon = true,
+                includeTitle = true,
+                includeEpisodeCount = true
             )
+            val primarySeasons = parseShowSeasons(primaryResponse, fallbackPath, normalizedCountry)
+            if (primarySeasons != null) {
+                return@withContext SeriesSeasonReport(
+                    titleId = nodeId,
+                    countryCode = normalizedCountry,
+                    seasons = primarySeasons
+                )
+            }
+            Log.w(
+                TAG,
+                "Tier 1 show seasons query failed (${extractGraphQlError(primaryResponse) ?: "null seasons"}); trying Tier 2"
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: java.net.SocketTimeoutException) {
+            throw e
+        } catch (e: java.net.UnknownHostException) {
+            throw e
+        } catch (e: java.net.ConnectException) {
+            throw e
+        } catch (e: IOException) {
+            Log.w(TAG, "Tier 1 show seasons query threw IOException; trying Tier 2", e)
         }
 
-        Log.w(TAG, "Primary show seasons query returned null; retrying minimal seasons query")
-        val fallbackResponse = executeShowSeasonsQuery(
+        // Tier 2: Keep totalEpisodeCount, drop optional icon & season title fields
+        try {
+            val secondaryResponse = executeShowSeasonsQuery(
+                nodeId = nodeId,
+                countryCode = normalizedCountry,
+                includeIcon = false,
+                includeTitle = false,
+                includeEpisodeCount = true
+            )
+            val secondarySeasons = parseShowSeasons(secondaryResponse, fallbackPath, normalizedCountry)
+            if (secondarySeasons != null) {
+                return@withContext SeriesSeasonReport(
+                    titleId = nodeId,
+                    countryCode = normalizedCountry,
+                    seasons = secondarySeasons
+                )
+            }
+            Log.w(
+                TAG,
+                "Tier 2 show seasons query failed (${extractGraphQlError(secondaryResponse) ?: "null seasons"}); trying minimal Tier 3"
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: java.net.SocketTimeoutException) {
+            throw e
+        } catch (e: java.net.UnknownHostException) {
+            throw e
+        } catch (e: java.net.ConnectException) {
+            throw e
+        } catch (e: IOException) {
+            Log.w(TAG, "Tier 2 show seasons query threw IOException; trying minimal Tier 3", e)
+        }
+
+        // Tier 3: Guaranteed minimal core query without episode count or optional fields
+        val minimalResponse = executeShowSeasonsQuery(
             nodeId = nodeId,
             countryCode = normalizedCountry,
             includeIcon = false,
-            includeDetails = false
+            includeTitle = false,
+            includeEpisodeCount = false
         )
-        val fallbackSeasons = parseShowSeasons(fallbackResponse, fallbackPath, normalizedCountry)
-            ?: throw IOException(extractGraphQlError(fallbackResponse) ?: "Season availability unavailable for this series.")
+        val minimalSeasons = parseShowSeasons(minimalResponse, fallbackPath, normalizedCountry)
+            ?: throw IOException(extractGraphQlError(minimalResponse) ?: "Season availability unavailable for this series.")
 
         SeriesSeasonReport(
             titleId = nodeId,
             countryCode = normalizedCountry,
-            seasons = fallbackSeasons
+            seasons = minimalSeasons
         )
     }
 
@@ -498,18 +617,20 @@ class JustWatchClient(
         nodeId: String,
         countryCode: String,
         includeIcon: Boolean,
-        includeDetails: Boolean
+        includeTitle: Boolean,
+        includeEpisodeCount: Boolean
     ): JSONObject {
         val packageFields = if (includeIcon) {
             "clearName\nshortName\nicon"
         } else {
             "clearName\nshortName"
         }
-        val seasonContentFields = if (includeDetails) {
-            "seasonNumber\ntitle\noriginalReleaseYear\nepisodeCount"
+        val seasonContentFields = if (includeTitle) {
+            "seasonNumber\ntitle\noriginalReleaseYear"
         } else {
             "seasonNumber\noriginalReleaseYear"
         }
+        val episodeCountLine = if (includeEpisodeCount) "totalEpisodeCount" else ""
 
         val query = """
             query GetShowSeasons(
@@ -521,6 +642,7 @@ class JustWatchClient(
                 ... on Show {
                   seasons {
                     id
+                    $episodeCountLine
                     content(country: ${'$'}country, language: ${'$'}language) {
                       $seasonContentFields
                     }
@@ -551,7 +673,7 @@ class JustWatchClient(
         return executeGraphQl(payload)
     }
 
-    private fun parseShowSeasons(
+    internal fun parseShowSeasons(
         response: JSONObject,
         fallbackPath: String?,
         countryCode: String
@@ -569,7 +691,9 @@ class JustWatchClient(
             val seasonNumber = content?.optInt("seasonNumber", i + 1)?.takeIf { it > 0 } ?: (i + 1)
             val seasonTitle = content?.optString("title")?.takeIf { it.isNotBlank() }
             val releaseYear = content?.optInt("originalReleaseYear", 0)?.takeIf { it > 1900 }
-            val episodeCount = content?.optInt("episodeCount", 0)?.takeIf { it > 0 }
+            val episodeCount = seasonObj.optInt("totalEpisodeCount", 0).takeIf { it > 0 }
+                ?: seasonObj.optInt("episodeCount", 0).takeIf { it > 0 }
+                ?: content?.optInt("episodeCount", 0)?.takeIf { it > 0 }
             val offers = parseOffersArray(seasonObj.optJSONArray("offers"), fallbackPath, countryCode)
 
             parsed.add(
@@ -1130,10 +1254,6 @@ class JustWatchClient(
             }
         """.trimIndent()
 
-        fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
-            .build()
+        fun defaultOkHttpClient(): OkHttpClient = NetworkClients.justWatchClient
     }
 }

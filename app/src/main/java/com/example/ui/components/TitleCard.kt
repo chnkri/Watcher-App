@@ -47,6 +47,9 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,7 +57,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -64,7 +69,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.MediaFilter
 import com.example.data.model.MediaType
@@ -88,11 +93,11 @@ fun TitleListCard(
         modifier = modifier
             .fillMaxWidth()
             .sPenHoverGlow(shape = MaterialTheme.shapes.medium)
-            .clip(MaterialTheme.shapes.medium)
+            .liquidGlassOverlay(shape = MaterialTheme.shapes.medium, highlighted = isInWatchlist)
             .clickable(onClick = onClick)
             .testTag("title_card_${title.id}"),
         shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = liquidGlassContainerColor(MaterialTheme.colorScheme.surfaceContainerLow),
         border = luxuryHairlineBorder(highlighted = isInWatchlist)
     ) {
         Row(
@@ -246,12 +251,12 @@ fun TitlePosterGridCard(
     isInWatchlist: Boolean = false,
     onToggleWatchlist: (() -> Unit)? = null
 ) {
-    val surfaceLow = MaterialTheme.colorScheme.surfaceContainerLow
+    val surfaceLow = liquidGlassContainerColor(MaterialTheme.colorScheme.surfaceContainerLow)
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .sPenHoverGlow(shape = MaterialTheme.shapes.medium)
-            .clip(MaterialTheme.shapes.medium)
+            .liquidGlassOverlay(shape = MaterialTheme.shapes.medium, highlighted = isInWatchlist)
             .clickable(onClick = onClick)
             .testTag("poster_grid_card_${title.id}"),
         shape = MaterialTheme.shapes.medium,
@@ -391,6 +396,7 @@ fun QuickWatchlistBookmarkButton(
     testTagName: String,
     modifier: Modifier = Modifier
 ) {
+    val haptics = LocalHapticFeedback.current
     val cd = if (isInWatchlist) {
         stringResource(R.string.search_remove_watchlist_cd, titleName)
     } else {
@@ -400,7 +406,10 @@ fun QuickWatchlistBookmarkButton(
         modifier = modifier
             .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .clickable {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
             .testTag(testTagName),
         contentAlignment = Alignment.Center
     ) {
@@ -449,24 +458,21 @@ fun TitlePosterThumbnail(
     rounded: Boolean = true
 ) {
     val shape = if (rounded) RoundedCornerShape(12.dp) else RoundedCornerShape(0.dp)
+    var loadFailed by remember(posterUrl) { mutableStateOf(false) }
+
     Box(
         modifier = modifier
             .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceContainer),
         contentAlignment = Alignment.Center
     ) {
-        if (posterUrl != null) {
-            SubcomposeAsyncImage(
+        if (posterUrl != null && !loadFailed) {
+            AsyncImage(
                 model = posterUrl,
                 contentDescription = stringResource(R.string.poster_cd, title),
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-                loading = {
-                    ShimmerBox(modifier = Modifier.fillMaxSize())
-                },
-                error = {
-                    PosterFallbackIcon(mediaType = mediaType)
-                }
+                onError = { loadFailed = true },
+                modifier = Modifier.fillMaxSize()
             )
         } else {
             PosterFallbackIcon(mediaType = mediaType)
@@ -726,6 +732,7 @@ fun RatingsShowcaseCard(
                 if (onOpenRottenTomatoes != null) {
                     Row(
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(8.dp))
                             .clickable(onClick = onOpenRottenTomatoes)
                             .padding(horizontal = 6.dp, vertical = 4.dp)

@@ -34,7 +34,6 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.LocalMovies
-import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Tv
@@ -86,11 +85,10 @@ import java.util.Locale
 @Composable
 fun StatsScreen(
     uiState: WatchlistUiState,
-    watchlistRuntimes: Map<String, Int>,
-    isEnrichingRuntimes: Boolean,
     onTitleClick: (WatchlistItem) -> Unit,
     onNavigateToSearch: () -> Unit,
-    onNavigateToWatchlist: () -> Unit
+    onNavigateToWatchlist: () -> Unit,
+    onRetryWatchlist: () -> Unit = {}
 ) {
     var selectedScope by rememberSaveable { mutableStateOf(StatsScope.WATCHED) }
 
@@ -118,8 +116,10 @@ fun StatsScreen(
                     icon = Icons.Rounded.Insights,
                     title = stringResource(R.string.stats_header),
                     subtitle = uiState.message,
-                    primaryCta = stringResource(R.string.stats_open_watchlist_cta),
-                    onPrimaryClick = onNavigateToWatchlist,
+                    primaryCta = stringResource(R.string.error_retry),
+                    onPrimaryClick = onRetryWatchlist,
+                    secondaryCta = stringResource(R.string.stats_open_watchlist_cta),
+                    onSecondaryClick = onNavigateToWatchlist,
                     modifier = Modifier
                         .statusBarsPadding()
                         .displayCutoutPadding()
@@ -128,10 +128,10 @@ fun StatsScreen(
             }
 
             is WatchlistUiState.Success -> {
-                val stats = remember(uiState.items, watchlistRuntimes, selectedScope) {
+                val stats = remember(uiState.items, selectedScope) {
                     WatchlistStatsCalculator.compute(
                         allItems = uiState.items,
-                        runtimeMinutesByTitleId = watchlistRuntimes,
+                        runtimeMinutesByTitleId = emptyMap(),
                         scope = selectedScope
                     )
                 }
@@ -185,13 +185,6 @@ fun StatsScreen(
                             )
                         }
                     } else {
-                        item(key = "stats_hero_watch_time") {
-                            HeroWatchTimeCard(
-                                stats = stats,
-                                isEnrichingRuntimes = isEnrichingRuntimes
-                            )
-                        }
-
                         item(key = "stats_movies_vs_series") {
                             MoviesVsSeriesCard(stats = stats)
                         }
@@ -379,250 +372,6 @@ private fun StatsScopeTab(
 }
 
 @Composable
-private fun HeroWatchTimeCard(
-    stats: WatchlistStatsSummary,
-    isEnrichingRuntimes: Boolean
-) {
-    val movieTimeFraction = if (stats.totalWatchMinutes > 0) {
-        stats.movieWatchMinutes.toFloat() / stats.totalWatchMinutes.toFloat()
-    } else {
-        0.5f
-    }
-    val animatedMovieFraction by animateFloatAsState(
-        targetValue = movieTimeFraction.coerceIn(0f, 1f),
-        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
-        label = "watch_time_movie_fraction"
-    )
-
-    val cardShape = RoundedCornerShape(24.dp)
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("stats_hero_watch_time_card"),
-        shape = cardShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = luxuryHairlineBorder(highlighted = true)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    Brush.linearGradient(
-                        colors = listOf(
-                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.28f),
-                            MaterialTheme.colorScheme.surfaceContainerLow,
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
-                        )
-                    )
-                )
-                .padding(20.dp)
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Schedule,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier
-                                    .padding(8.dp)
-                                    .size(18.dp)
-                            )
-                        }
-                        Text(
-                            text = if (stats.scope == StatsScope.WATCHED) {
-                                stringResource(R.string.stats_watch_time_label)
-                            } else {
-                                stringResource(R.string.stats_watch_time_planned_label)
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh
-                    ) {
-                        Text(
-                            text = stats.formattedTotalHours,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                        )
-                    }
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = stats.formattedTotalWatchTime,
-                        style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.testTag("stats_total_watch_time_value")
-                    )
-                    Text(
-                        text = stringResource(
-                            R.string.stats_watch_time_minutes_format,
-                            stats.totalWatchMinutes
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                // Stacked time bar: Movies (Ruby) vs Series (Champagne Gold)
-                if (stats.totalWatchMinutes > 0) {
-                    val primaryColor = MaterialTheme.colorScheme.primary
-                    val secondaryColor = MaterialTheme.colorScheme.secondary
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(10.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                    ) {
-                        Row(modifier = Modifier.fillMaxSize()) {
-                            if (animatedMovieFraction > 0.005f) {
-                                Box(
-                                    modifier = Modifier
-                                        .weight(animatedMovieFraction)
-                                        .fillMaxSize()
-                                        .background(primaryColor)
-                                )
-                            }
-                            val seriesWeight = (1f - animatedMovieFraction).coerceAtLeast(0f)
-                            if (seriesWeight > 0.005f) {
-                                Box(
-                                    modifier = Modifier
-                                        .weight(seriesWeight)
-                                        .fillMaxSize()
-                                        .background(secondaryColor)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    WatchTimeBreakdownPill(
-                        label = stringResource(R.string.stats_movies_label),
-                        duration = stats.formattedMovieWatchTime,
-                        countLabel = "${stats.moviesCount}",
-                        accentColor = MaterialTheme.colorScheme.primary,
-                        icon = Icons.Rounded.LocalMovies,
-                        modifier = Modifier.weight(1f)
-                    )
-                    WatchTimeBreakdownPill(
-                        label = stringResource(R.string.stats_series_label),
-                        duration = stats.formattedSeriesWatchTime,
-                        countLabel = "${stats.seriesCount}",
-                        accentColor = MaterialTheme.colorScheme.secondary,
-                        icon = Icons.Rounded.Tv,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                // Runtime accuracy caption
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (isEnrichingRuntimes) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(13.dp),
-                            strokeWidth = 1.8.dp,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                        Text(
-                            text = stringResource(R.string.stats_runtime_loading),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        val runtimeNote = when {
-                            stats.scopeItemCount > 0 && stats.estimatedRuntimeCount == 0 ->
-                                stringResource(R.string.stats_runtime_exact)
-                            stats.liveRuntimeResolvedCount > 0 ->
-                                stringResource(
-                                    R.string.stats_runtime_mixed,
-                                    stats.liveRuntimeResolvedCount,
-                                    stats.estimatedRuntimeCount
-                                )
-                            else -> stringResource(R.string.stats_runtime_estimated)
-                        }
-                        Text(
-                            text = runtimeNote,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun WatchTimeBreakdownPill(
-    label: String,
-    duration: String,
-    countLabel: String,
-    accentColor: Color,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.85f),
-        border = BorderStroke(0.75.dp, accentColor.copy(alpha = 0.35f))
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = accentColor,
-                    modifier = Modifier.size(15.dp)
-                )
-                Text(
-                    text = "$label ($countLabel)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Text(
-                text = duration,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-    }
-}
-
-@Composable
 private fun MoviesVsSeriesCard(
     stats: WatchlistStatsSummary
 ) {
@@ -647,7 +396,7 @@ private fun MoviesVsSeriesCard(
             .testTag("stats_movies_vs_series_card"),
         shape = RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = luxuryHairlineBorder(highlighted = false)
+        border = luxuryHairlineBorder(highlighted = true)
     ) {
         Column(
             modifier = Modifier.padding(20.dp),

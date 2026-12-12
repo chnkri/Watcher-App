@@ -13,6 +13,7 @@ import com.example.data.model.MediaFilter
 import com.example.data.model.MediaType
 import com.example.data.model.NetflixCountry
 import com.example.data.model.NetflixCountryCatalog
+import com.example.data.model.SeasonStreamingInfo
 import com.example.data.model.SeriesSeasonReport
 import com.example.data.model.StreamingTitle
 import com.example.data.model.WatchlistSortMode
@@ -53,6 +54,7 @@ data class SearchTabState(
     val query: String = "",
     val mediaFilter: MediaFilter = MediaFilter.ALL,
     val selectedGenre: DiscoveryGenre = DiscoveryGenre.ALL,
+    val detectedGenre: DiscoveryGenre? = null,
     val minImdbScore: Double? = null,
     val selectedService: LibraryServiceFilter = LibraryServiceFilter.ALL,
     val isSearchActive: Boolean = false,
@@ -65,14 +67,6 @@ data class SearchTabState(
             selectedService != LibraryServiceFilter.ALL
 }
 
-data class LibrariesTabState(
-    val selectedCountry: NetflixCountry = NetflixCountryCatalog.findByCode("US"),
-    val mediaFilter: MediaFilter = MediaFilter.ALL,
-    val serviceFilter: LibraryServiceFilter = LibraryServiceFilter.ALL,
-    val countryFilterQuery: String = "",
-    val titlesState: TitlesUiState = TitlesUiState.Loading
-)
-
 sealed interface SeasonsUiState {
     data object Idle : SeasonsUiState
     data object Loading : SeasonsUiState
@@ -84,17 +78,19 @@ data class TitleDetailState(
     val title: StreamingTitle? = null,
     val availabilityState: AvailabilityUiState = AvailabilityUiState.Idle,
     val seasonsState: SeasonsUiState = SeasonsUiState.Idle,
+    val lastKnownSeasons: List<SeasonStreamingInfo> = emptyList(),
     val selectedSeasonCountryCode: String = "US",
     val isLoadingRottenTomatoes: Boolean = false,
     val selectedProviderKey: String? = null,
     val selectedRegion: WorldRegion = WorldRegion.ALL,
     val countrySearchQuery: String = "",
+    val showAvailableCountriesSection: Boolean = true,
     val showUnavailableSection: Boolean = false
 )
 
 class StreamAtlasViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val repository = StreamingRepository()
+    private val repository = StreamingRepository.shared
     private val preferences = UserPreferencesRepository(application.applicationContext)
 
     val homeCountry: StateFlow<NetflixCountry> = preferences.homeCountryCode
@@ -136,29 +132,23 @@ class StreamAtlasViewModel(application: Application) : AndroidViewModel(applicat
     private val _searchTabState = MutableStateFlow(SearchTabState())
     val searchTabState: StateFlow<SearchTabState> = _searchTabState.asStateFlow()
 
-    private val _librariesTabState = MutableStateFlow(LibrariesTabState())
-    val librariesTabState: StateFlow<LibrariesTabState> = _librariesTabState.asStateFlow()
-
     private val _detailState = MutableStateFlow(TitleDetailState())
     val detailState: StateFlow<TitleDetailState> = _detailState.asStateFlow()
 
     private var searchJob: Job? = null
     private var trendingJob: Job? = null
-    private var libraryJob: Job? = null
     private var availabilityJob: Job? = null
     private var seasonsJob: Job? = null
     private var detailRatingJob: Job? = null
     private var searchRtJob: Job? = null
     private var trendingRtJob: Job? = null
-    private var libraryRtJob: Job? = null
+    private var hasUserManuallyPickedSeasonCountry: Boolean = false
 
     init {
         viewModelScope.launch {
             val savedCode = preferences.homeCountryCode.first()
             val initialCountry = NetflixCountryCatalog.findByCode(savedCode)
-            _librariesTabState.update { it.copy(selectedCountry = initialCountry) }
             loadTrendingStreaming(initialCountry.code, MediaFilter.ALL)
-            loadCountryLibrary(initialCountry, MediaFilter.ALL, LibraryServiceFilter.ALL)
         }
     }
 
@@ -171,7 +161,12 @@ class StreamAtlasViewModel(application: Application) : AndroidViewModel(applicat
         }
         searchJob?.cancel()
         if (newQuery.isBlank()) {
-            _searchTabState.update { it.copy(searchState = TitlesUiState.Success(emptyList())) }
+            _searchTabState.update {
+                it.copy(
+                    detectedGenre = null,
+                    searchState = TitlesUiState.Success(emptyList())
+                )
+            }
             return
         }
         searchJob = viewModelScope.launch {
@@ -197,6 +192,7 @@ class StreamAtlasViewModel(application: Application) : AndroidViewModel(applicat
         _searchTabState.update {
             it.copy(
                 query = "",
+                detectedGenre = null,
                 isSearchActive = false,
                 searchState = TitlesUiState.Success(emptyList())
             )
@@ -213,8 +209,18 @@ class StreamAtlasViewModel(application: Application) : AndroidViewModel(applicat
 
     fun onSearchGenreChanged(genre: DiscoveryGenre) {
         val current = _searchTabState.value
-        if (current.selectedGenre == genre) return
-        _searchTabState.update { it.copy(selectedGenre = genre) }
+        if (current.selectedGenre == genre && current.detectedGenre == null) return
+        // If the user previously typed a genre tag and now picks a genre chip directly,
+        // switch cleanly to discovery browsing for that selected genre.
+        val clearAutoGenreQuery = current.detectedGenre != null && current.isSearchActive
+        _searchTabState.update {
+            it.copy(
+                selectedGenre = genre,
+                detectedGenre = if (clearAutoGenreQuery) null else it.detectedGenre,
+                query = if (clearAutoGenreQuery) "" else it.query,
+                isSearchActive = if (clearAutoGenreQuery) false else it.isSearchActive
+            )
+        }
         refreshSearchOrDiscover()
     }
 
@@ -306,15 +312,29 @@ class StreamAtlasViewModel(application: Application) : AndroidViewModel(applicat
     fun updateDisplayPreferences(updated: AppDisplayPreferences) {
         viewModelScope.launch {
             preferences.setDisplayPreferences(updated)
+            com.example.widget.WatchlistWidgetStore.saveColorTheme(getApplication(), updated.colorTheme)
+            com.example.widget.WatchlistWidgetProvider.notifyAllWidgets(getApplication())
         }
     }
 
     fun applyMinimalMode() {
-        updateDisplayPreferences(AppDisplayPreferences.MINIMAL)
+        val current = displayPreferences.value
+        updateDisplayPreferences(
+            AppDisplayPreferences.MINIMAL.copy(
+                liquidGlassIntensity = current.liquidGlassIntensity,
+                colorTheme = current.colorTheme
+            )
+        )
     }
 
     fun applyDetailedMode() {
-        updateDisplayPreferences(AppDisplayPreferences.DETAILED)
+        val current = displayPreferences.value
+        updateDisplayPreferences(
+            AppDisplayPreferences.DETAILED.copy(
+                liquidGlassIntensity = current.liquidGlassIntensity,
+                colorTheme = current.colorTheme
+            )
+        )
     }
 
     private suspend fun executeSearch(
@@ -323,19 +343,48 @@ class StreamAtlasViewModel(application: Application) : AndroidViewModel(applicat
         countryCodeOverride: String = homeCountry.value.code
     ) {
         val current = _searchTabState.value
-        _searchTabState.update { it.copy(searchState = TitlesUiState.Loading) }
+        val genreMatch = DiscoveryGenre.parseSearchQuery(query)
+        _searchTabState.update {
+            it.copy(
+                detectedGenre = genreMatch?.genre,
+                searchState = TitlesUiState.Loading
+            )
+        }
         if (saveRecent) {
             preferences.addRecentSearch(query)
         }
         try {
-            val results = repository.searchTitles(
-                query = query,
-                countryCode = countryCodeOverride,
-                filter = current.mediaFilter,
-                genre = current.selectedGenre,
-                minImdbScore = current.minImdbScore,
-                serviceFilter = current.selectedService
-            )
+            val results = if (genreMatch != null) {
+                val effectiveFilter = genreMatch.mediaFilterOverride ?: current.mediaFilter
+                val discovered = repository.discoverTitles(
+                    countryCode = countryCodeOverride,
+                    filter = effectiveFilter,
+                    genre = genreMatch.genre,
+                    minImdbScore = current.minImdbScore,
+                    serviceFilter = current.selectedService
+                )
+                if (discovered.isNotEmpty()) {
+                    discovered
+                } else {
+                    repository.searchTitles(
+                        query = query,
+                        countryCode = countryCodeOverride,
+                        filter = effectiveFilter,
+                        genre = genreMatch.genre,
+                        minImdbScore = current.minImdbScore,
+                        serviceFilter = current.selectedService
+                    )
+                }
+            } else {
+                repository.searchTitles(
+                    query = query,
+                    countryCode = countryCodeOverride,
+                    filter = current.mediaFilter,
+                    genre = current.selectedGenre,
+                    minImdbScore = current.minImdbScore,
+                    serviceFilter = current.selectedService
+                )
+            }
             _searchTabState.update { it.copy(searchState = TitlesUiState.Success(results)) }
             enrichSearchRatings(results)
         } catch (e: CancellationException) {
@@ -388,82 +437,18 @@ class StreamAtlasViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun onLibraryCountrySelected(country: NetflixCountry) {
-        val current = _librariesTabState.value
-        if (current.selectedCountry.code == country.code &&
-            current.titlesState is TitlesUiState.Success
-        ) {
-            return
-        }
-        _librariesTabState.update { it.copy(selectedCountry = country) }
-        loadCountryLibrary(country, current.mediaFilter, current.serviceFilter)
-    }
-
-    fun onLibraryMediaFilterChanged(filter: MediaFilter) {
-        val current = _librariesTabState.value
-        if (current.mediaFilter == filter) return
-        _librariesTabState.update { it.copy(mediaFilter = filter) }
-        loadCountryLibrary(current.selectedCountry, filter, current.serviceFilter)
-    }
-
-    fun onLibraryServiceFilterChanged(serviceFilter: LibraryServiceFilter) {
-        val current = _librariesTabState.value
-        if (current.serviceFilter == serviceFilter) return
-        _librariesTabState.update { it.copy(serviceFilter = serviceFilter) }
-        loadCountryLibrary(current.selectedCountry, current.mediaFilter, serviceFilter)
-    }
-
-    fun onLibraryCountrySearchChanged(query: String) {
-        _librariesTabState.update { it.copy(countryFilterQuery = query) }
-    }
-
-    fun retryCountryLibrary() {
-        val current = _librariesTabState.value
-        loadCountryLibrary(current.selectedCountry, current.mediaFilter, current.serviceFilter)
-    }
-
-    private fun loadCountryLibrary(
-        country: NetflixCountry,
-        filter: MediaFilter,
-        serviceFilter: LibraryServiceFilter
-    ) {
-        libraryJob?.cancel()
-        libraryRtJob?.cancel()
-        libraryJob = viewModelScope.launch {
-            _librariesTabState.update { it.copy(titlesState = TitlesUiState.Loading) }
-            try {
-                val titles = repository.getCountryLibrary(
-                    countryCode = country.code,
-                    filter = filter,
-                    serviceFilter = serviceFilter
-                )
-                _librariesTabState.update { it.copy(titlesState = TitlesUiState.Success(titles)) }
-                enrichLibraryRatings(titles)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to load country library for ${country.code}", e)
-                _librariesTabState.update {
-                    it.copy(
-                        titlesState = TitlesUiState.Error(
-                            e.localizedMessage ?: "Couldn't load ${country.name} library."
-                        )
-                    )
-                }
-            }
-        }
-    }
-
     fun openTitleDetail(title: StreamingTitle, forceRefresh: Boolean = false) {
         if (_searchTabState.value.query.isNotBlank()) {
             viewModelScope.launch { preferences.addRecentSearch(_searchTabState.value.query) }
         }
         val hydrated = repository.applyCachedRottenTomatoes(title)
         val initialSeasonCountry = homeCountry.value.code
+        hasUserManuallyPickedSeasonCountry = false
         _detailState.value = TitleDetailState(
             title = hydrated,
             availabilityState = AvailabilityUiState.Idle,
             seasonsState = if (hydrated.mediaType == MediaType.SERIES) SeasonsUiState.Loading else SeasonsUiState.Idle,
+            lastKnownSeasons = emptyList(),
             selectedSeasonCountryCode = initialSeasonCountry,
             isLoadingRottenTomatoes = hydrated.rottenTomatoesScore == null || hydrated.rottenTomatoesAudienceScore == null,
             selectedProviderKey = null,
@@ -493,6 +478,12 @@ class StreamAtlasViewModel(application: Application) : AndroidViewModel(applicat
         val title = _detailState.value.title ?: return
         if (title.mediaType != MediaType.SERIES) return
         val normalized = countryCode.uppercase()
+        hasUserManuallyPickedSeasonCountry = true
+        if (_detailState.value.selectedSeasonCountryCode.equals(normalized, ignoreCase = true) &&
+            _detailState.value.seasonsState is SeasonsUiState.Loaded
+        ) {
+            return
+        }
         _detailState.update { it.copy(selectedSeasonCountryCode = normalized) }
         fetchSeriesSeasons(title, normalized, forceRefresh = false)
     }
@@ -519,7 +510,14 @@ class StreamAtlasViewModel(application: Application) : AndroidViewModel(applicat
                 )
                 _detailState.update { current ->
                     if (current.title?.id != title.id) return@update current
-                    current.copy(seasonsState = SeasonsUiState.Loaded(report))
+                    current.copy(
+                        seasonsState = SeasonsUiState.Loaded(report),
+                        lastKnownSeasons = if (report.seasons.isNotEmpty()) {
+                            report.seasons
+                        } else {
+                            current.lastKnownSeasons
+                        }
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -553,6 +551,10 @@ class StreamAtlasViewModel(application: Application) : AndroidViewModel(applicat
         _detailState.update { it.copy(countrySearchQuery = query) }
     }
 
+    fun toggleAvailableCountriesSection() {
+        _detailState.update { it.copy(showAvailableCountriesSection = !it.showAvailableCountriesSection) }
+    }
+
     fun toggleUnavailableSection() {
         _detailState.update { it.copy(showUnavailableSection = !it.showUnavailableSection) }
     }
@@ -563,6 +565,7 @@ class StreamAtlasViewModel(application: Application) : AndroidViewModel(applicat
             try {
                 repository.scanGlobalStreamingAvailability(title, forceRefresh).collect { report ->
                     _detailState.update { current ->
+                        if (current.title?.id != title.id) return@update current
                         current.copy(
                             availabilityState = if (report.isComplete) {
                                 AvailabilityUiState.Loaded(report)
@@ -571,13 +574,42 @@ class StreamAtlasViewModel(application: Application) : AndroidViewModel(applicat
                             }
                         )
                     }
+                    // If this is a series not streaming in the user's home country and they haven't
+                    // manually picked another country yet, auto-switch Seasons to the top available country
+                    if (report.isComplete &&
+                        title.mediaType == MediaType.SERIES &&
+                        !hasUserManuallyPickedSeasonCountry
+                    ) {
+                        val currentDetail = _detailState.value
+                        if (currentDetail.title?.id == title.id) {
+                            val selectedCode = currentDetail.selectedSeasonCountryCode
+                            val available = report.availableCountries
+                            val isStreamingInSelected = available.any {
+                                it.country.code.equals(selectedCode, ignoreCase = true)
+                            }
+                            if (!isStreamingInSelected && available.isNotEmpty()) {
+                                val bestCountryCode = available
+                                    .sortedWith(
+                                        compareByDescending<com.example.data.model.CountryAvailability> { it.offers.size }
+                                            .thenByDescending { it.country.code == "US" }
+                                            .thenBy { it.country.name }
+                                    )
+                                    .first()
+                                    .country
+                                    .code
+                                _detailState.update { it.copy(selectedSeasonCountryCode = bestCountryCode) }
+                                fetchSeriesSeasons(title, bestCountryCode, forceRefresh = false)
+                            }
+                        }
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Global streaming scan failed for ${title.id}", e)
-                _detailState.update {
-                    it.copy(
+                _detailState.update { current ->
+                    if (current.title?.id != title.id) return@update current
+                    current.copy(
                         availabilityState = AvailabilityUiState.Error(
                             e.localizedMessage ?: "Failed to check regional streaming availability."
                         )
@@ -608,7 +640,10 @@ class StreamAtlasViewModel(application: Application) : AndroidViewModel(applicat
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Rotten Tomatoes detail fetch failed for ${title.title}", e)
-                _detailState.update { it.copy(isLoadingRottenTomatoes = false) }
+                _detailState.update { current ->
+                    if (current.title?.id != title.id) return@update current
+                    current.copy(isLoadingRottenTomatoes = false)
+                }
             }
         }
     }
@@ -616,7 +651,7 @@ class StreamAtlasViewModel(application: Application) : AndroidViewModel(applicat
     private fun enrichSearchRatings(titles: List<StreamingTitle>) {
         searchRtJob?.cancel()
         searchRtJob = viewModelScope.launch {
-            enrichBatchRatings(titles.take(16)) { updatedMap ->
+            enrichBatchRatings(titles.take(10)) { updatedMap ->
                 _searchTabState.update { state ->
                     val currentSuccess = state.searchState as? TitlesUiState.Success ?: return@update state
                     val merged = currentSuccess.titles.map { item -> updatedMap[item.id] ?: item }
@@ -629,24 +664,11 @@ class StreamAtlasViewModel(application: Application) : AndroidViewModel(applicat
     private fun enrichTrendingRatings(titles: List<StreamingTitle>) {
         trendingRtJob?.cancel()
         trendingRtJob = viewModelScope.launch {
-            enrichBatchRatings(titles.take(16)) { updatedMap ->
+            enrichBatchRatings(titles.take(10)) { updatedMap ->
                 _searchTabState.update { state ->
                     val currentSuccess = state.trendingState as? TitlesUiState.Success ?: return@update state
                     val merged = currentSuccess.titles.map { item -> updatedMap[item.id] ?: item }
                     state.copy(trendingState = TitlesUiState.Success(merged))
-                }
-            }
-        }
-    }
-
-    private fun enrichLibraryRatings(titles: List<StreamingTitle>) {
-        libraryRtJob?.cancel()
-        libraryRtJob = viewModelScope.launch {
-            enrichBatchRatings(titles.take(16)) { updatedMap ->
-                _librariesTabState.update { state ->
-                    val currentSuccess = state.titlesState as? TitlesUiState.Success ?: return@update state
-                    val merged = currentSuccess.titles.map { item -> updatedMap[item.id] ?: item }
-                    state.copy(titlesState = TitlesUiState.Success(merged))
                 }
             }
         }

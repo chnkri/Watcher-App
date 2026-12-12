@@ -64,7 +64,8 @@ fun SeriesSeasonsSection(
     onCountrySelected: (String) -> Unit,
     onWatchClick: (String) -> Unit,
     onRetry: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    fallbackSeasons: List<SeasonStreamingInfo> = emptyList()
 ) {
     val selectedCountry = remember(selectedCountryCode) {
         NetflixCountryCatalog.findByCode(selectedCountryCode)
@@ -81,9 +82,14 @@ fun SeriesSeasonsSection(
     }
 
     var countryMenuExpanded by remember { mutableStateOf(false) }
-    var showSeasonTable by remember(selectedCountryCode) { mutableStateOf(false) }
+    var showSeasonTable by remember(selectedCountryCode) { mutableStateOf(true) }
 
-    val seasonCount = (seasonsState as? SeasonsUiState.Loaded)?.report?.seasons?.size ?: 0
+    val loadedReport = (seasonsState as? SeasonsUiState.Loaded)?.report
+    val headerSeasons = loadedReport?.seasons?.takeIf { it.isNotEmpty() } ?: fallbackSeasons
+    val seasonCount = headerSeasons.size
+    val totalEpisodes = headerSeasons.mapNotNull { it.episodeCount?.takeIf { c -> c > 0 } }
+        .takeIf { it.isNotEmpty() }
+        ?.sum()
 
     Surface(
         modifier = modifier
@@ -100,7 +106,7 @@ fun SeriesSeasonsSection(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Minimal Header: Title + Subtle Count on Left, Single Country Dropdown Pill on Right
+            // Minimal Header: Title + Season/Episode Count on Left, Single Country Dropdown Pill on Right
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -118,9 +124,19 @@ fun SeriesSeasonsSection(
                     )
                     if (seasonCount > 0) {
                         Text(
-                            text = stringResource(R.string.seasons_count_short, seasonCount),
+                            text = if (totalEpisodes != null && totalEpisodes > 0) {
+                                stringResource(
+                                    R.string.seasons_count_with_episodes,
+                                    seasonCount,
+                                    totalEpisodes
+                                )
+                            } else {
+                                stringResource(R.string.seasons_count_short, seasonCount)
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -134,6 +150,7 @@ fun SeriesSeasonsSection(
                             MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
                         ),
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(20.dp))
                             .clickable(enabled = countryChoices.size > 1) {
                                 countryMenuExpanded = true
@@ -142,7 +159,7 @@ fun SeriesSeasonsSection(
                     ) {
                         Row(
                             modifier = Modifier
-                                .heightIn(min = 36.dp)
+                                .heightIn(min = 38.dp)
                                 .padding(horizontal = 11.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -266,36 +283,38 @@ fun SeriesSeasonsSection(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(vertical = 4.dp)
                         )
-                    } else if (summaries.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.seasons_not_streaming_in, selectedCountry.name),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 4.dp)
-                        )
                     } else {
-                        // Primary Minimal View: Clean Platform -> Season Range Rows
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            summaries.forEachIndexed { index, summary ->
-                                if (index > 0) {
-                                    HorizontalDivider(
-                                        thickness = 0.5.dp,
-                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                        if (summaries.isEmpty()) {
+                            Text(
+                                text = stringResource(R.string.seasons_not_streaming_in, selectedCountry.name),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            )
+                        } else {
+                            // Platform -> Season Range + Episode Total Rows
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                summaries.forEachIndexed { index, summary ->
+                                    if (index > 0) {
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                        )
+                                    }
+                                    MinimalPlatformSeasonRow(
+                                        summary = summary,
+                                        onWatchClick = onWatchClick
                                     )
                                 }
-                                MinimalPlatformSeasonRow(
-                                    summary = summary,
-                                    onWatchClick = onWatchClick
-                                )
                             }
                         }
 
-                        // Subtle Collapsible Season-by-Season Breakdown (Collapsed by Default)
+                        // Season-by-Season Episode & Platform Breakdown (Expanded by Default)
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                        )
                         if (report.seasons.size > 1) {
-                            HorizontalDivider(
-                                thickness = 0.5.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                            )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -330,25 +349,25 @@ fun SeriesSeasonsSection(
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
+                        }
 
-                            AnimatedVisibility(visible = showSeasonTable) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 2.dp)
-                                ) {
-                                    report.seasons.forEachIndexed { index, season ->
-                                        if (index > 0) {
-                                            HorizontalDivider(
-                                                thickness = 0.5.dp,
-                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
-                                            )
-                                        }
-                                        MinimalSingleSeasonLine(
-                                            season = season,
-                                            onWatchClick = onWatchClick
+                        AnimatedVisibility(visible = report.seasons.size == 1 || showSeasonTable) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 2.dp)
+                            ) {
+                                report.seasons.forEachIndexed { index, season ->
+                                    if (index > 0) {
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
                                         )
                                     }
+                                    MinimalSingleSeasonLine(
+                                        season = season,
+                                        onWatchClick = onWatchClick
+                                    )
                                 }
                             }
                         }
@@ -407,13 +426,26 @@ private fun MinimalPlatformSeasonRow(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text(
-                text = summary.formattedRange,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.secondary
-            )
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = summary.formattedRange,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+                summary.episodeCount?.takeIf { it > 0 }?.let { eps ->
+                    Text(
+                        text = if (eps == 1) {
+                            stringResource(R.string.seasons_single_episode)
+                        } else {
+                            stringResource(R.string.seasons_episodes_format, eps)
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
             if (clickableUrl != null) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
@@ -439,7 +471,7 @@ private fun MinimalSingleSeasonLine(
             .clickable(enabled = firstUrl != null) {
                 firstUrl?.let(onWatchClick)
             }
-            .heightIn(min = 42.dp)
+            .heightIn(min = 48.dp)
             .padding(vertical = 8.dp)
             .testTag("season_row_${season.seasonNumber}"),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -447,15 +479,37 @@ private fun MinimalSingleSeasonLine(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             Text(
                 text = "S${season.seasonNumber}",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.width(34.dp)
+                modifier = Modifier.width(30.dp)
             )
+            season.episodeCount?.takeIf { it > 0 }?.let { eps ->
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.48f),
+                    border = BorderStroke(
+                        width = 0.65.dp,
+                        color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)
+                    ),
+                    modifier = Modifier.testTag("season_episodes_${season.seasonNumber}")
+                ) {
+                    Text(
+                        text = if (eps == 1) {
+                            stringResource(R.string.seasons_single_episode)
+                        } else {
+                            stringResource(R.string.seasons_episodes_format, eps)
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+            }
             season.releaseYear?.let { yr ->
                 Text(
                     text = yr.toString(),
