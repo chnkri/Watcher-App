@@ -33,6 +33,7 @@ jobs:
       - name: Prepare environment and validate Firebase config
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          APP_CHECK_DEBUG_TOKEN: ${{ secrets.APP_CHECK_DEBUG_TOKEN }}
         run: |
           if [ ! -f .env.example ]; then
             touch .env.example
@@ -41,8 +42,32 @@ jobs:
             cp .env.example .env
           fi
 
-          # Remove any stale generated fallback resource to prevent duplicate resource errors.
-          rm -f app/src/main/res/values/ci_fallback_google_services.xml
+          # Remove any stale generated fallback resources to prevent duplicate resource errors.
+          rm -f app/src/main/res/values/ci_fallback_google_services.xml app/src/main/res/values/ci_appcheck_debug_token.xml
+
+          # Optional: bundle a registered Firebase App Check debug token for sideloaded phone APKs.
+          if [ -n "$APP_CHECK_DEBUG_TOKEN" ]; then
+            python3 - <<'PY'
+          import os, pathlib, xml.sax.saxutils as saxutils
+
+          token = os.environ.get("APP_CHECK_DEBUG_TOKEN", "").strip()
+          if token:
+              out_path = pathlib.Path("app/src/main/res/values/ci_appcheck_debug_token.xml")
+              out_path.parent.mkdir(parents=True, exist_ok=True)
+              escaped = saxutils.escape(token)
+              out_path.write_text(
+                  '<?xml version="1.0" encoding="utf-8"?>\n'
+                  '<resources>\n'
+                  f'    <string name="ci_appcheck_debug_token" translatable="false">{escaped}</string>\n'
+                  '</resources>\n',
+                  encoding="utf-8",
+              )
+              print("Configured App Check debug token from APP_CHECK_DEBUG_TOKEN secret.")
+          PY
+            echo "APP_CHECK_DEBUG_TOKEN_INCLUDED=true" >> "$GITHUB_ENV"
+          else
+            echo "APP_CHECK_DEBUG_TOKEN_INCLUDED=false" >> "$GITHUB_ENV"
+          fi
 
           # Restore app/google-services.json from GitHub Secret (supports raw JSON or Base64).
           if [ -n "$GOOGLE_SERVICES_JSON" ]; then
@@ -270,6 +295,11 @@ jobs:
               echo "- **Watcher AI & Cloud Sync:** Enabled (\`app/google-services.json\` bundled)"
             else
               echo "- **Watcher AI & Cloud Sync:** Disabled in this APK (\`GOOGLE_SERVICES_JSON\` secret was not set). Add your \`app/google-services.json\` as the \`GOOGLE_SERVICES_JSON\` secret under **Settings -> Secrets and variables -> Actions** and re-run to enable live Watcher AI."
+            fi
+            if [ "${APP_CHECK_DEBUG_TOKEN_INCLUDED:-false}" = "true" ]; then
+              echo "- **App Check Debug Token:** Bundled from \`APP_CHECK_DEBUG_TOKEN\` secret"
+            else
+              echo "- **App Check:** Using reCAPTCHA Enterprise (if a sideloaded APK gets an App Check error, add a Firebase Console debug token as \`APP_CHECK_DEBUG_TOKEN\` secret and re-run)"
             fi
             echo ""
             if [ "$RELEASE_OK" = "true" ]; then

@@ -8,11 +8,13 @@ import com.example.data.model.MediaType
 import com.example.data.model.RecommendedTitle
 import com.example.data.model.StreamingTitle
 import com.example.data.model.WatchlistItem
+import com.example.data.firebase.refreshAppCheckTokenBestEffort
 import com.example.data.repository.StreamingRepository
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.GenerativeBackend
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.Schema
@@ -161,41 +163,73 @@ class WatchlistRecommendationService(
         }
     }
 
-    private val primaryModel: GenerativeModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-4-hydrogen",
-            generationConfig = buildConfig(recommendationSchema, 6144, ThinkingLevel.LOW),
+    @Volatile
+    private var preferLimitedUseAppCheckTokens: Boolean = false
+
+    private fun createModel(
+        modelName: String,
+        schema: Schema,
+        maxTokens: Int,
+        level: ThinkingLevel,
+        useLimitedUseTokens: Boolean = false
+    ): GenerativeModel {
+        val firebaseAi = if (useLimitedUseTokens) {
+            Firebase.ai(
+                backend = GenerativeBackend.googleAI(),
+                useLimitedUseAppCheckTokens = true
+            )
+        } else {
+            Firebase.ai
+        }
+        return firebaseAi.generativeModel(
+            modelName = modelName,
+            generationConfig = buildConfig(schema, maxTokens, level),
             systemInstruction = systemPrompt
         )
+    }
+
+    private val primaryModel: GenerativeModel by lazy {
+        createModel("gemini-4-hydrogen", recommendationSchema, 6144, ThinkingLevel.LOW)
     }
 
     private val fallbackModel: GenerativeModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.5-flash-lite",
-            generationConfig = buildConfig(recommendationSchema, 6144, ThinkingLevel.MINIMAL),
-            systemInstruction = systemPrompt
-        )
+        createModel("gemini-3.5-flash-lite", recommendationSchema, 6144, ThinkingLevel.MINIMAL)
+    }
+
+    private val primaryLimitedUseModel: GenerativeModel by lazy {
+        createModel("gemini-4-hydrogen", recommendationSchema, 6144, ThinkingLevel.LOW, useLimitedUseTokens = true)
+    }
+
+    private val fallbackLimitedUseModel: GenerativeModel by lazy {
+        createModel("gemini-3.5-flash-lite", recommendationSchema, 6144, ThinkingLevel.MINIMAL, useLimitedUseTokens = true)
     }
 
     private val primaryNextWatchModel: GenerativeModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-4-hydrogen",
-            generationConfig = buildConfig(nextWatchSchema, 5120, ThinkingLevel.LOW),
-            systemInstruction = systemPrompt
-        )
+        createModel("gemini-4-hydrogen", nextWatchSchema, 5120, ThinkingLevel.LOW)
     }
 
     private val fallbackNextWatchModel: GenerativeModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.5-flash-lite",
-            generationConfig = buildConfig(nextWatchSchema, 5120, ThinkingLevel.MINIMAL),
-            systemInstruction = systemPrompt
-        )
+        createModel("gemini-3.5-flash-lite", nextWatchSchema, 5120, ThinkingLevel.MINIMAL)
+    }
+
+    private val primaryNextWatchLimitedUseModel: GenerativeModel by lazy {
+        createModel("gemini-4-hydrogen", nextWatchSchema, 5120, ThinkingLevel.LOW, useLimitedUseTokens = true)
+    }
+
+    private val fallbackNextWatchLimitedUseModel: GenerativeModel by lazy {
+        createModel("gemini-3.5-flash-lite", nextWatchSchema, 5120, ThinkingLevel.MINIMAL, useLimitedUseTokens = true)
     }
 
     private fun isFirebaseInitialized(): Boolean {
         val ctx = appContext ?: return true
         return FirebaseApp.getApps(ctx).isNotEmpty()
+    }
+
+    private fun isAppCheckFailure(e: Exception): Boolean {
+        val combinedMessage = generateSequence<Throwable>(e) { it.cause }
+            .mapNotNull { it.message?.lowercase(Locale.US) }
+            .joinToString(" | ")
+        return "app check" in combinedMessage || "recaptcha" in combinedMessage
     }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
@@ -255,17 +289,30 @@ class WatchlistRecommendationService(
     private suspend fun <T> runWithFallback(
         primary: GenerativeModel = primaryModel,
         fallback: GenerativeModel = fallbackModel,
+        primaryLimited: GenerativeModel = primaryLimitedUseModel,
+        fallbackLimited: GenerativeModel = fallbackLimitedUseModel,
         block: suspend (GenerativeModel) -> T
     ): T = aiRequestMutex.withLock {
+        val activePrimary = if (preferLimitedUseAppCheckTokens) primaryLimited else primary
+        val activeFallback = if (preferLimitedUseAppCheckTokens) fallbackLimited else fallback
         var shouldBackoff = false
         try {
-            return@withLock withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+            return@withLock withTimeout(PRIMARY_TIMEOUT_MS) { block(activePrimary) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             Log.w(TAG, "Primary recommendation model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (isAppCheckFailure(e)) {
+                Log.w(TAG, "App Check token rejected on primary recommendation call; refreshing token and retrying once with limited-use token.", e)
+                refreshAppCheckTokenBestEffort()
+                return@withLock withTimeout(PRIMARY_TIMEOUT_MS) {
+                    block(primaryLimited).also {
+                        preferLimitedUseAppCheckTokens = true
+                    }
+                }
+            }
             val rootCause = generateSequence<Throwable>(e) { it.cause }.lastOrNull()
             if (!isTransientAiFailure(e)) {
                 Log.e(
@@ -285,7 +332,21 @@ class WatchlistRecommendationService(
         if (shouldBackoff) {
             delay(650L)
         }
-        withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+        try {
+            withTimeout(FALLBACK_TIMEOUT_MS) { block(activeFallback) }
+        } catch (e: Exception) {
+            if (e !is CancellationException && isAppCheckFailure(e)) {
+                Log.w(TAG, "App Check token rejected on fallback recommendation call; refreshing token and retrying once with limited-use token.", e)
+                refreshAppCheckTokenBestEffort()
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    block(fallbackLimited).also {
+                        preferLimitedUseAppCheckTokens = true
+                    }
+                }
+            } else {
+                throw e
+            }
+        }
     }
 
     suspend fun generateRecommendations(
@@ -423,7 +484,9 @@ class WatchlistRecommendationService(
         val rawJson = try {
             runWithFallback(
                 primary = primaryNextWatchModel,
-                fallback = fallbackNextWatchModel
+                fallback = fallbackNextWatchModel,
+                primaryLimited = primaryNextWatchLimitedUseModel,
+                fallbackLimited = fallbackNextWatchLimitedUseModel
             ) { model ->
                 val buffer = StringBuilder()
                 model.generateContentStream(prompt).collect { chunk ->

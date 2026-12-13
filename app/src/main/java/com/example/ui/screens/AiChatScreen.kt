@@ -344,75 +344,97 @@ private fun AiChatTopBar(
     onToggleWatchlistContext: () -> Unit,
     onClearConversation: () -> Unit
 ) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
             .displayCutoutPadding()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Row(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            IconButton(
-                onClick = onBackClick,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("ai_chat_back_button")
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = stringResource(R.string.ai_chat_back_cd),
-                    tint = MaterialTheme.colorScheme.onBackground
-                )
-            }
-
-            Surface(
-                shape = RoundedCornerShape(11.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
-                border = BorderStroke(
-                    0.85.dp,
-                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
-                )
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.secondary,
+                IconButton(
+                    onClick = onBackClick,
                     modifier = Modifier
-                        .padding(7.dp)
-                        .size(18.dp)
-                )
+                        .minimumInteractiveComponentSize()
+                        .testTag("ai_chat_back_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = stringResource(R.string.ai_chat_back_cd),
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(11.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                    border = BorderStroke(
+                        0.85.dp,
+                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier
+                            .padding(7.dp)
+                            .size(18.dp)
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.ai_chat_eyebrow),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        letterSpacing = 1.3.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = stringResource(R.string.ai_chat_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.ai_chat_eyebrow),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.secondary,
-                    letterSpacing = 1.3.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = stringResource(R.string.ai_chat_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            val switchCd = stringResource(R.string.ai_chat_master_switch_cd)
+            Switch(
+                checked = isAiEnabled,
+                onCheckedChange = onSetAiEnabled,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = MaterialTheme.colorScheme.onSecondary,
+                    checkedTrackColor = MaterialTheme.colorScheme.secondary
+                ),
+                modifier = Modifier
+                    .padding(start = 8.dp, end = 4.dp)
+                    .semantics { contentDescription = switchCd }
+                    .testTag("ai_chat_master_switch")
+            )
         }
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            if (isAiEnabled) {
+        if (isAiEnabled) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
                 val pillShape = RoundedCornerShape(12.dp)
                 Surface(
                     modifier = Modifier
@@ -436,9 +458,9 @@ private fun AiChatTopBar(
                     )
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
                             imageVector = if (useWatchlistContext) {
@@ -470,36 +492,41 @@ private fun AiChatTopBar(
                         )
                     }
                 }
-            }
 
-            if (isAiEnabled && hasMessages) {
-                IconButton(
-                    onClick = onClearConversation,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("ai_chat_clear_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.RestartAlt,
-                        contentDescription = stringResource(R.string.ai_chat_clear_cd),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                if (hasMessages) {
+                    val clearCd = stringResource(R.string.ai_chat_clear_cd)
+                    Surface(
+                        modifier = Modifier
+                            .clip(pillShape)
+                            .clickable(onClick = onClearConversation)
+                            .minimumInteractiveComponentSize()
+                            .semantics { contentDescription = clearCd }
+                            .testTag("ai_chat_clear_button"),
+                        shape = pillShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.RestartAlt,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.ai_chat_new_chat),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
-
-            val switchCd = stringResource(R.string.ai_chat_master_switch_cd)
-            Switch(
-                checked = isAiEnabled,
-                onCheckedChange = onSetAiEnabled,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = MaterialTheme.colorScheme.onSecondary,
-                    checkedTrackColor = MaterialTheme.colorScheme.secondary
-                ),
-                modifier = Modifier
-                    .padding(end = 4.dp)
-                    .semantics { contentDescription = switchCd }
-                    .testTag("ai_chat_master_switch")
-            )
         }
     }
 }

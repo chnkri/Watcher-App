@@ -18,6 +18,7 @@ local.properties
 debug.keystore
 *-debug.log
 app/src/main/res/values/ci_fallback_google_services.xml
+app/src/main/res/values/ci_appcheck_debug_token.xml
 Watcher.apk
 release_notes.md
 .aistudio/

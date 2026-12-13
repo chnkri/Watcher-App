@@ -264,6 +264,7 @@
     <string name="ai_chat_title">Watcher AI</string>
     <string name="ai_chat_back_cd">Navigate back from Watcher AI chat</string>
     <string name="ai_chat_clear_cd">Start a new conversation</string>
+    <string name="ai_chat_new_chat">New chat</string>
     <string name="ai_chat_watchlist_synced_format">Synced (%1$d)</string>
     <string name="ai_chat_watchlist_sync_off">Sync Off</string>
     <string name="ai_chat_watchlist_context_cd">Toggle live Watchlist sync with Watcher AI</string>

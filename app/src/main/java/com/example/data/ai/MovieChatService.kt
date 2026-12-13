@@ -9,11 +9,13 @@ import com.example.data.model.RecommendedTitle
 import com.example.data.model.StreamingTitle
 import com.example.data.model.WatchlistItem
 import com.example.data.model.WatchlistMediaScope
+import com.example.data.firebase.refreshAppCheckTokenBestEffort
 import com.example.data.repository.StreamingRepository
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.GenerativeBackend
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ServerException
@@ -436,8 +438,23 @@ class MovieChatService(
         )
     }
 
-    private fun createModel(modelName: String, level: ThinkingLevel): GenerativeModel =
-        Firebase.ai.generativeModel(
+    @Volatile
+    private var preferLimitedUseAppCheckTokens: Boolean = false
+
+    private fun createModel(
+        modelName: String,
+        level: ThinkingLevel,
+        useLimitedUseTokens: Boolean = false
+    ): GenerativeModel {
+        val firebaseAi = if (useLimitedUseTokens) {
+            Firebase.ai(
+                backend = GenerativeBackend.googleAI(),
+                useLimitedUseAppCheckTokens = true
+            )
+        } else {
+            Firebase.ai
+        }
+        return firebaseAi.generativeModel(
             modelName = modelName,
             generationConfig = generationConfig {
                 temperature = 0.75f
@@ -448,6 +465,7 @@ class MovieChatService(
             },
             systemInstruction = systemPrompt
         )
+    }
 
     private val primaryModel: GenerativeModel by lazy {
         // gemini-4-hydrogen defaults to HIGH and rejects MINIMAL with HTTP 400; LOW minimizes latency safely.
@@ -456,6 +474,29 @@ class MovieChatService(
 
     private val fallbackModel: GenerativeModel by lazy {
         createModel(modelName = "gemini-3.5-flash-lite", level = ThinkingLevel.MINIMAL)
+    }
+
+    private val primaryLimitedUseModel: GenerativeModel by lazy {
+        createModel(
+            modelName = "gemini-4-hydrogen",
+            level = ThinkingLevel.LOW,
+            useLimitedUseTokens = true
+        )
+    }
+
+    private val fallbackLimitedUseModel: GenerativeModel by lazy {
+        createModel(
+            modelName = "gemini-3.5-flash-lite",
+            level = ThinkingLevel.MINIMAL,
+            useLimitedUseTokens = true
+        )
+    }
+
+    private fun isAppCheckFailure(e: Exception): Boolean {
+        val combinedMessage = generateSequence<Throwable>(e) { it.cause }
+            .mapNotNull { it.message?.lowercase(Locale.US) }
+            .joinToString(" | ")
+        return "app check" in combinedMessage || "recaptcha" in combinedMessage
     }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
@@ -493,15 +534,26 @@ class MovieChatService(
     private suspend fun <T> runWithFallback(
         block: suspend (GenerativeModel) -> T
     ): T = aiMutex.withLock {
+        val activePrimary = if (preferLimitedUseAppCheckTokens) primaryLimitedUseModel else primaryModel
+        val activeFallback = if (preferLimitedUseAppCheckTokens) fallbackLimitedUseModel else fallbackModel
         var shouldBackoff = false
         try {
-            return@withLock withTimeout(CHAT_PRIMARY_TIMEOUT_MS) { block(primaryModel) }
+            return@withLock withTimeout(CHAT_PRIMARY_TIMEOUT_MS) { block(activePrimary) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             Log.w(CHAT_TAG, "Primary chat model timed out after ${CHAT_PRIMARY_TIMEOUT_MS}ms; falling back", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (isAppCheckFailure(e)) {
+                Log.w(CHAT_TAG, "App Check token rejected on primary chat call; refreshing token and retrying once with fresh limited-use token.", e)
+                refreshAppCheckTokenBestEffort()
+                return@withLock withTimeout(CHAT_PRIMARY_TIMEOUT_MS) {
+                    block(primaryLimitedUseModel).also {
+                        preferLimitedUseAppCheckTokens = true
+                    }
+                }
+            }
             val rootCause = generateSequence<Throwable>(e) { it.cause }.lastOrNull()
             if (!isTransientAiFailure(e)) {
                 Log.e(
@@ -523,7 +575,21 @@ class MovieChatService(
         if (shouldBackoff) {
             delay(650L)
         }
-        withTimeout(CHAT_FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
+        try {
+            withTimeout(CHAT_FALLBACK_TIMEOUT_MS) { block(activeFallback) }
+        } catch (e: Exception) {
+            if (e !is CancellationException && isAppCheckFailure(e)) {
+                Log.w(CHAT_TAG, "App Check token rejected on fallback chat call; refreshing token and retrying once with limited-use token.", e)
+                refreshAppCheckTokenBestEffort()
+                withTimeout(CHAT_FALLBACK_TIMEOUT_MS) {
+                    block(fallbackLimitedUseModel).also {
+                        preferLimitedUseAppCheckTokens = true
+                    }
+                }
+            } else {
+                throw e
+            }
+        }
     }
 
     /**
