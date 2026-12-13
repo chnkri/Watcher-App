@@ -260,7 +260,7 @@
     <string name="search_quick_add_hint">Tap bookmark to add directly to your Watchlist</string>
     <string name="search_results_count_format">%1$d titles</string>
     <string name="nav_ai_chat">AI Chat</string>
-    <string name="ai_chat_eyebrow">CONVERSATIONAL CONCIERGE</string>
+    <string name="ai_chat_eyebrow">AI CONCIERGE</string>
     <string name="ai_chat_title">Watcher AI</string>
     <string name="ai_chat_back_cd">Navigate back from Watcher AI chat</string>
     <string name="ai_chat_clear_cd">Start a new conversation</string>

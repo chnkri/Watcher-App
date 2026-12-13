@@ -100,6 +100,12 @@ jobs:
             echo "Notice: app/google-services.json not present; building with local watchlist fallback."
           fi
 
+          if [ -f app/google-services.json ]; then
+            echo "FIREBASE_CONFIG_INCLUDED=true" >> "$GITHUB_ENV"
+          else
+            echo "FIREBASE_CONFIG_INCLUDED=false" >> "$GITHUB_ENV"
+          fi
+
       - name: Prepare debug keystore
         env:
           KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
@@ -259,6 +265,12 @@ jobs:
 
           {
             echo "## Watcher APK Built Successfully"
+            echo ""
+            if [ "${FIREBASE_CONFIG_INCLUDED:-false}" = "true" ]; then
+              echo "- **Watcher AI & Cloud Sync:** Enabled (\`app/google-services.json\` bundled)"
+            else
+              echo "- **Watcher AI & Cloud Sync:** Disabled in this APK (\`GOOGLE_SERVICES_JSON\` secret was not set). Add your \`app/google-services.json\` as the \`GOOGLE_SERVICES_JSON\` secret under **Settings -> Secrets and variables -> Actions** and re-run to enable live Watcher AI."
+            fi
             echo ""
             if [ "$RELEASE_OK" = "true" ]; then
               echo "### Shareable Direct Download Link"

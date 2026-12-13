@@ -113,7 +113,7 @@ class MovieChatViewModel @JvmOverloads constructor(
         if (!isFirebaseReady) {
             _uiState.update {
                 it.copy(
-                    errorMessage = "Firebase AI is not configured in this build. Add google-services.json to enable live AI chat."
+                    errorMessage = "Firebase AI isn't bundled in this APK yet. Add app/google-services.json as the GOOGLE_SERVICES_JSON GitHub secret and rebuild to enable live Watcher AI."
                 )
             }
             return
