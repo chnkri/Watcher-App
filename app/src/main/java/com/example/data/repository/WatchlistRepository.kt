@@ -1,9 +1,9 @@
 package com.example.data.repository
 
 import android.content.Context
-import com.example.R
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.handleFirestoreError
+import com.example.data.firebase.resolveFirestoreDatabaseId
 import com.example.data.model.CustomWatchlist
 import com.example.data.model.StreamingTitle
 import com.example.data.model.WatchlistItem
@@ -30,7 +30,7 @@ class WatchlistRepository(
 ) {
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
+            resolveFirestoreDatabaseId(context.applicationContext)
         )
     )
 

@@ -1,5 +1,6 @@
 package com.example.data.firebase
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -10,7 +11,6 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.NoCredentialException
-import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -42,10 +42,32 @@ private fun Context.findActivity(): Activity? {
     return current as? Activity
 }
 
+@SuppressLint("DiscouragedApi")
 private fun resolveWebClientId(context: Context): String? =
-    runCatching { context.getString(R.string.default_web_client_id) }
+    runCatching {
+        val resId = context.resources.getIdentifier(
+            "default_web_client_id",
+            "string",
+            context.packageName
+        )
+        if (resId != 0) context.getString(resId) else null
+    }
         .getOrNull()
         ?.takeIf { it.isNotBlank() }
+
+@SuppressLint("DiscouragedApi")
+fun resolveFirestoreDatabaseId(context: Context): String =
+    runCatching {
+        val resId = context.resources.getIdentifier(
+            "firestore_database_id",
+            "string",
+            context.packageName
+        )
+        if (resId != 0) context.getString(resId) else null
+    }
+        .getOrNull()
+        ?.takeIf { it.isNotBlank() }
+        ?: "(default)"
 
 fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
@@ -171,7 +193,7 @@ fun signOutUser(
             } catch (e: Exception) {
                 Log.w(AUTH_TAG, "Failed to clear credential state: ${e.message}")
             } finally {
-                Firebase.auth.signOut()
+                runCatching { Firebase.auth.signOut() }
                 onSignOutComplete()
             }
         }

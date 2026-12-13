@@ -30,31 +30,74 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Ensure environment template and Firebase config fallbacks
+      - name: Prepare environment and validate Firebase config
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           if [ ! -f .env.example ]; then
             touch .env.example
           fi
-
-          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
-            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
-            echo "Restored app/google-services.json from GitHub Secret."
+          if [ ! -f .env ]; then
+            cp .env.example .env
           fi
 
-          if [ ! -f app/google-services.json ]; then
-            echo "Notice: app/google-services.json not found. Generating CI fallback string resources so Kotlin compiles cleanly."
-            mkdir -p app/src/main/res/values
-            {
-              echo '<?xml version="1.0" encoding="utf-8"?>'
-              echo '<resources>'
-              echo '    <string name="default_web_client_id" translatable="false"></string>'
-              if [ ! -f app/src/main/res/values/firebase_applet_config.xml ]; then
-                echo '    <string name="firestore_database_id" translatable="false">(default)</string>'
-              fi
-              echo '</resources>'
-            } > app/src/main/res/values/ci_fallback_google_services.xml
+          # Remove any stale generated fallback resource to prevent duplicate resource errors.
+          rm -f app/src/main/res/values/ci_fallback_google_services.xml
+
+          # Restore app/google-services.json from GitHub Secret (supports raw JSON or Base64).
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            python3 - <<'PY'
+          import base64, json, os, pathlib
+
+          raw = os.environ.get("GOOGLE_SERVICES_JSON", "").strip()
+          out_path = pathlib.Path("app/google-services.json")
+          decoded = raw
+          if raw and not raw.lstrip().startswith("{"):
+              try:
+                  candidate = base64.b64decode("".join(raw.split())).decode("utf-8")
+                  json.loads(candidate)
+                  decoded = candidate
+              except Exception:
+                  pass
+          out_path.write_text(decoded, encoding="utf-8")
+          print("Wrote app/google-services.json from GOOGLE_SERVICES_JSON secret.")
+          PY
+          fi
+
+          # Validate app/google-services.json so placeholder or mismatched configs never break Gradle.
+          if [ -f app/google-services.json ]; then
+            python3 - <<'PY'
+          import json, pathlib
+
+          target_pkg = "com.aistudio.streamatlas.kvnqxr"
+          gs_path = pathlib.Path("app/google-services.json")
+          valid = False
+          reason = ""
+          try:
+              data = json.loads(gs_path.read_text(encoding="utf-8"))
+              project_id = str((data.get("project_info") or {}).get("project_id") or "")
+              clients = data.get("client") or []
+              has_pkg = any(
+                  (((c or {}).get("client_info") or {}).get("android_client_info") or {}).get("package_name") == target_pkg
+                  for c in clients
+              )
+              if not project_id or project_id == "remixed-project-id":
+                  reason = f"placeholder project_id ({project_id!r})"
+              elif not has_pkg:
+                  reason = f"missing client entry for {target_pkg}"
+              else:
+                  valid = True
+          except Exception as exc:
+              reason = f"invalid JSON ({exc})"
+
+          if valid:
+              print(f"Validated app/google-services.json for {target_pkg}.")
+          else:
+              print(f"Notice: Ignoring app/google-services.json ({reason}); building with local watchlist fallback.")
+              gs_path.unlink(missing_ok=True)
+          PY
+          else
+            echo "Notice: app/google-services.json not present; building with local watchlist fallback."
           fi
 
       - name: Prepare debug keystore
@@ -82,9 +125,19 @@ jobs:
 
           keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android | grep -E "SHA1:|SHA256:" || true
 
-      - name: Accept Android SDK licenses
+      - name: Accept Android SDK licenses and ensure SDK 36.1
         run: |
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          mkdir -p "$SDK_DIR/licenses"
+
+          # Pre-seed standard Android SDK license hashes so AGP auto-download never fails on licenses.
+          printf '\n24333f8a63b6825ea9c5514f83c2829b004d1fee\nd56f5187479451eabf01fb78af6dfcb131a6481e\n' >> "$SDK_DIR/licenses/android-sdk-license"
+          printf '\n84831b9409646a918e30573bab4c9c91346d8abd\n' >> "$SDK_DIR/licenses/android-sdk-preview-license"
+          printf '\n601085b94cd77f0b54ff86406957099ebe79c4d6\n' >> "$SDK_DIR/licenses/android-googletv-license"
+          printf '\nceff83576aac4f7f37cb98fe189e9fb3c49d3b81\n' >> "$SDK_DIR/licenses/android-googlexr-license"
+          printf '\n859f317696f67ef3d7f30a50a5560e7834b43903\n' >> "$SDK_DIR/licenses/android-sdk-arm-dbt-license"
+          printf '\n33b6a2b64607f11b759f320ef9dff4ae5c47d97a\n' >> "$SDK_DIR/licenses/google-gdk-license"
+
           SDKMANAGER=""
           for candidate in \
             "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" \
@@ -95,33 +148,67 @@ jobs:
               break
             fi
           done
+
           if [ -n "$SDKMANAGER" ]; then
             set +o pipefail
             yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses > /dev/null 2>&1 || true
+            if [ ! -d "$SDK_DIR/platforms/android-36.1" ]; then
+              echo "Installing Android SDK platform 36.1 and build-tools 36.0.0..."
+              yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" "platforms;android-36.1" "build-tools;36.0.0" || true
+            fi
           else
-            echo "Notice: sdkmanager not found under $SDK_DIR; relying on pre-accepted licenses."
-          fi
-
-      - name: Run Core Unit Tests
-        run: |
-          TEST_ARGS='--tests com.example.data.DiscoveryAndWidgetLogicTest --tests com.example.data.ai.MovieChatReplyParserTest --tests com.example.data.model.WatchlistStatsCalculatorTest'
-          if [ -f ./gradlew ] && [ -s gradle/wrapper/gradle-wrapper.jar ]; then
-            chmod +x ./gradlew
-            ./gradlew :app:testDebugUnitTest $TEST_ARGS --no-daemon -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
-          else
-            gradle :app:testDebugUnitTest $TEST_ARGS --no-daemon -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
+            echo "Notice: sdkmanager not found under $SDK_DIR; relying on pre-seeded licenses and AGP auto-download."
           fi
 
       - name: Build Debug APK
         run: |
-          if [ -f ./gradlew ] && [ -s gradle/wrapper/gradle-wrapper.jar ]; then
-            chmod +x ./gradlew
-            ./gradlew :app:assembleDebug --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
+          GRADLE_OPTS_FLAGS=(
+            --no-daemon
+            --no-configuration-cache
+            --max-workers=2
+            --stacktrace
+            "-Dorg.gradle.jvmargs=-Xmx3584m -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
+          )
+
+          if command -v gradle >/dev/null 2>&1; then
+            gradle :app:assembleDebug "${GRADLE_OPTS_FLAGS[@]}"
           else
-            echo "Notice: gradle-wrapper.jar missing; building with provisioned Gradle 9.3.1."
-            gradle :app:assembleDebug --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
+            sed -i 's/\r$//' ./gradlew
+            chmod +x ./gradlew
+            ./gradlew :app:assembleDebug "${GRADLE_OPTS_FLAGS[@]}"
+          fi
+
+          if [ ! -f app/build/outputs/apk/debug/app-debug.apk ]; then
+            echo "Error: Expected APK not found at app/build/outputs/apk/debug/app-debug.apk"
+            exit 1
           fi
           cp app/build/outputs/apk/debug/app-debug.apk Watcher.apk
+
+      - name: Run Core Unit Tests
+        run: |
+          GRADLE_OPTS_FLAGS=(
+            --no-daemon
+            --no-configuration-cache
+            --max-workers=2
+            --stacktrace
+            "-Dorg.gradle.jvmargs=-Xmx3584m -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
+          )
+
+          if command -v gradle >/dev/null 2>&1; then
+            gradle :app:testDebugUnitTest \
+              --tests "com.example.data.DiscoveryAndWidgetLogicTest" \
+              --tests "com.example.data.ai.MovieChatReplyParserTest" \
+              --tests "com.example.data.model.WatchlistStatsCalculatorTest" \
+              "${GRADLE_OPTS_FLAGS[@]}"
+          else
+            sed -i 's/\r$//' ./gradlew
+            chmod +x ./gradlew
+            ./gradlew :app:testDebugUnitTest \
+              --tests "com.example.data.DiscoveryAndWidgetLogicTest" \
+              --tests "com.example.data.ai.MovieChatReplyParserTest" \
+              --tests "com.example.data.model.WatchlistStatsCalculatorTest" \
+              "${GRADLE_OPTS_FLAGS[@]}"
+          fi
 
       - name: Upload Watcher APK Artifact
         uses: actions/upload-artifact@v4

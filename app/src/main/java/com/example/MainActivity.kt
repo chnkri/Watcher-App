@@ -259,7 +259,7 @@ fun StreamAtlasApp(
                     }
                     val localRepo = LocalWatchlistRepository(app.applicationContext)
                     if (user != null) {
-                        val databaseId = app.getString(R.string.firestore_database_id)
+                        val databaseId = com.example.data.firebase.resolveFirestoreDatabaseId(app)
                         val db = FirebaseFirestore.getInstance(databaseId)
                         WatchlistViewModel(
                             watchlistDataSource = CloudWatchlistDataSource(
