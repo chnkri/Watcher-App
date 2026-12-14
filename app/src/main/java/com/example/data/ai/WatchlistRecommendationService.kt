@@ -286,6 +286,51 @@ class WatchlistRecommendationService(
             "network is unreachable" in combinedMessage
     }
 
+    private suspend fun <T> recoverFromAppCheckFailure(
+        originalError: Exception,
+        standardModel: GenerativeModel,
+        limitedUseModel: GenerativeModel,
+        timeoutMs: Long,
+        block: suspend (GenerativeModel) -> T
+    ): T {
+        val outcome = refreshAppCheckTokenBestEffort()
+        if (!outcome.succeeded) {
+            val detail = outcome.errorDetail?.takeIf { it.isNotBlank() } ?: "Attestation failed"
+            throw IllegalStateException(
+                "App Check (${outcome.providerLabel}, ${outcome.projectId}): $detail",
+                originalError
+            )
+        }
+
+        if (!preferLimitedUseAppCheckTokens) {
+            try {
+                return withTimeout(timeoutMs) { block(standardModel) }
+            } catch (e: Exception) {
+                if (e is CancellationException || !isAppCheckFailure(e)) {
+                    throw e
+                }
+                Log.w(TAG, "Fresh standard App Check token was also rejected; retrying once with limited-use token.", e)
+            }
+        }
+
+        return try {
+            withTimeout(timeoutMs) {
+                block(limitedUseModel).also {
+                    preferLimitedUseAppCheckTokens = true
+                }
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            if (isAppCheckFailure(e)) {
+                throw IllegalStateException(
+                    "App Check (${outcome.providerLabel}, ${outcome.projectId}): ${e.message ?: "Token rejected by server"}",
+                    e
+                )
+            }
+            throw e
+        }
+    }
+
     private suspend fun <T> runWithFallback(
         primary: GenerativeModel = primaryModel,
         fallback: GenerativeModel = fallbackModel,
@@ -305,13 +350,14 @@ class WatchlistRecommendationService(
             throw e
         } catch (e: Exception) {
             if (isAppCheckFailure(e)) {
-                Log.w(TAG, "App Check token rejected on primary recommendation call; refreshing token and retrying once with limited-use token.", e)
-                refreshAppCheckTokenBestEffort()
-                return@withLock withTimeout(PRIMARY_TIMEOUT_MS) {
-                    block(primaryLimited).also {
-                        preferLimitedUseAppCheckTokens = true
-                    }
-                }
+                Log.w(TAG, "App Check token rejected on primary recommendation call; refreshing token and retrying.", e)
+                return@withLock recoverFromAppCheckFailure(
+                    originalError = e,
+                    standardModel = primary,
+                    limitedUseModel = primaryLimited,
+                    timeoutMs = PRIMARY_TIMEOUT_MS,
+                    block = block
+                )
             }
             val rootCause = generateSequence<Throwable>(e) { it.cause }.lastOrNull()
             if (!isTransientAiFailure(e)) {
@@ -336,13 +382,14 @@ class WatchlistRecommendationService(
             withTimeout(FALLBACK_TIMEOUT_MS) { block(activeFallback) }
         } catch (e: Exception) {
             if (e !is CancellationException && isAppCheckFailure(e)) {
-                Log.w(TAG, "App Check token rejected on fallback recommendation call; refreshing token and retrying once with limited-use token.", e)
-                refreshAppCheckTokenBestEffort()
-                withTimeout(FALLBACK_TIMEOUT_MS) {
-                    block(fallbackLimited).also {
-                        preferLimitedUseAppCheckTokens = true
-                    }
-                }
+                Log.w(TAG, "App Check token rejected on fallback recommendation call; refreshing token and retrying.", e)
+                recoverFromAppCheckFailure(
+                    originalError = e,
+                    standardModel = fallback,
+                    limitedUseModel = fallbackLimited,
+                    timeoutMs = FALLBACK_TIMEOUT_MS,
+                    block = block
+                )
             } else {
                 throw e
             }
