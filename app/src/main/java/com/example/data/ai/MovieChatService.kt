@@ -196,6 +196,7 @@ object MovieChatReplyParser {
             .lines()
             .filterNot { line -> startsWithKnownMarker(line) }
             .joinToString("\n")
+            .replace(Regex("\n{3,}"), "\n\n")
             .trimEnd()
     }
 
@@ -303,6 +304,7 @@ object MovieChatReplyParser {
 
         val cleanedVisible = visibleLines
             .joinToString("\n")
+            .replace(Regex("\n{3,}"), "\n\n")
             .trim()
             .ifBlank {
                 when {
@@ -410,9 +412,12 @@ class MovieChatService(
             - Leave the custom watchlist name EMPTY to remove the title completely from their Watchlist.
             - Include the custom watchlist name ONLY when the user wants to remove the title from that specific custom watchlist while keeping it in their main Watchlist.
 
-            4) Whenever the user EXPLICITLY asks you to create, make, build, or prepare a custom watchlist (e.g., "make a custom watchlist from those suggestions called Weekend Sci-Fi", "prepare a 'Mind-Bending Thrillers' watchlist with 4 shows", "create a cozy anime list"), confirm warmly in your reply and append ONE creation tag PLUS one [[ADD_WATCHLIST|...]] line for EVERY title that belongs in that new custom watchlist (matching the exact watchlist name):
+            4) Whenever the user EXPLICITLY asks you to create, make, build, or prepare a custom watchlist (e.g., "make a custom watchlist from those suggestions called Weekend Sci-Fi", "prepare a 'Mind-Bending Thrillers' watchlist with 4 shows", "create a watchlist of the 30 best horror and suspense movies and series"), ALWAYS fulfill the ENTIRE requested count in ONE single response—NEVER split it into "batches of 10" or ask if they want the next batch!
+            - Confirm warmly in 1–2 concise sentences (for lists of more than 10 titles, keep the prose brief without writing long paragraphs per title—just a short intro and, if helpful, a compact summary—because the app automatically renders interactive poster cards for every added title).
+            - Put ALL tags together at the VERY END of your reply (never in the middle of sentences): ONE creation tag PLUS one [[ADD_WATCHLIST|...]] line for EVERY SINGLE requested title matching the exact watchlist name:
             [[CREATE_WATCHLIST|Watchlist Name|MOVIE or SERIES or ALL]]
             [[ADD_WATCHLIST|Exact Official Title|MOVIE or SERIES|4-digit Year|Watchlist Name]]
+            - When adding more than 6 titles via [[ADD_WATCHLIST|...]], OMIT [[PICK|...]] lines so every title is saved quickly in a single pass without redundant tags.
 
             Example when recommending:
             [[PICK|Arrival|MOVIE|2016|A deeply moving, cerebral sci-fi mystery about language and time.]]
@@ -431,7 +436,9 @@ class MovieChatService(
             [[ADD_WATCHLIST|Severance|SERIES|2022|Weekend Sci-Fi]]
 
             STRICT RULES:
-            - ONLY emit [[ADD_WATCHLIST|...]], [[REMOVE_WATCHLIST|...]], or [[CREATE_WATCHLIST|...]] when the user explicitly requests adding, removing, or creating a watchlist. Include as many titles as the user asks for with no artificial title cap. Never auto-modify their Watchlist when they only asked for suggestions.
+            - ONLY emit [[ADD_WATCHLIST|...]], [[REMOVE_WATCHLIST|...]], or [[CREATE_WATCHLIST|...]] when the user explicitly requests adding, removing, or creating a watchlist. Never auto-modify their Watchlist when they only asked for suggestions.
+            - NEVER batch, truncate, or defer a requested watchlist size (e.g., 15, 25, 30, or 50 titles). Emit EVERY SINGLE requested [[ADD_WATCHLIST|...]] line in that one reply with no artificial cap.
+            - Always place all [[...]] tags at the very end of the message, never in the middle of conversational text.
             - Only include real, existing movies or TV series in [[PICK|...]] and [[ADD_WATCHLIST|...]] lines.
             - If the user is just chatting or asking about their watchlist without requesting new recommendations or edits, omit all tags.
             """.trimIndent()
@@ -783,7 +790,7 @@ class MovieChatService(
     ): Pair<List<ChatWatchlistAddResolved>, List<String>> = coroutineScope {
         if (requests.isEmpty()) return@coroutineScope emptyList<ChatWatchlistAddResolved>() to emptyList()
 
-        val hydrateLimiter = Semaphore(permits = 6)
+        val hydrateLimiter = Semaphore(permits = 8)
         val results = requests.map { req ->
             async {
                 try {
