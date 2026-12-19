@@ -764,7 +764,7 @@ class JustWatchClient(
             val seasonObj = seasonsArray.optJSONObject(i) ?: continue
             val content = seasonObj.optJSONObject("content")
             val seasonNumber = content?.optInt("seasonNumber", i + 1)?.takeIf { it > 0 } ?: (i + 1)
-            val seasonTitle = content?.optString("title")?.takeIf { it.isNotBlank() }
+            val seasonTitle = content?.optNonBlankString("title")
             val releaseYear = content?.optInt("originalReleaseYear", 0)?.takeIf { it > 1900 }
             val episodeCount = seasonObj.optInt("totalEpisodeCount", 0).takeIf { it > 0 }
                 ?: seasonObj.optInt("episodeCount", 0).takeIf { it > 0 }
@@ -891,9 +891,9 @@ class JustWatchClient(
                 OfferAccessType.FREE_WITH_ADS
             }
 
-            val rawUrl = offer.optString("standardWebURL")
+            val rawUrl = offer.optNonBlankString("standardWebURL").orEmpty()
             val resolvedUrl = rawUrl.takeIf { it.startsWith("http") } ?: fallbackUrl
-            val iconUrl = buildProviderIconUrl(pkg.optString("icon"))
+            val iconUrl = buildProviderIconUrl(pkg.optNonBlankString("icon"))
 
             val existing = byProvider[providerKey]
             if (existing == null) {
@@ -1111,10 +1111,8 @@ class JustWatchClient(
                 }
             }
 
-            val fullPath = content.optString("fullPath").takeIf { it.isNotBlank() }
-            val ageCertification = content.optString("ageCertification")
-                .trim()
-                .takeIf { it.isNotBlank() }
+            val fullPath = content.optNonBlankString("fullPath")
+            val ageCertification = content.optNonBlankString("ageCertification")
             val inlineOffers = parseOffersArray(node.optJSONArray("offers"), fullPath, countryCode)
 
             results.add(
@@ -1123,8 +1121,8 @@ class JustWatchClient(
                     title = title,
                     mediaType = MediaType.fromApi(node.optString("objectType")),
                     releaseYear = releaseYear,
-                    posterUrl = buildPosterUrl(content.optString("posterUrl")),
-                    shortDescription = content.optString("shortDescription").takeIf { it.isNotBlank() },
+                    posterUrl = buildPosterUrl(content.optNonBlankString("posterUrl")),
+                    shortDescription = content.optNonBlankString("shortDescription"),
                     imdbScore = imdbScore,
                     imdbVotes = imdbVotes,
                     runtimeMinutes = runtime,
@@ -1198,7 +1196,13 @@ class JustWatchClient(
     private fun extractGraphQlError(response: JSONObject): String? {
         val errors = response.optJSONArray("errors") ?: return null
         if (errors.length() == 0) return null
-        return errors.optJSONObject(0)?.optString("message")?.takeIf { it.isNotBlank() }
+        return errors.optJSONObject(0)?.optNonBlankString("message")
+    }
+
+    private fun JSONObject.optNonBlankString(key: String): String? {
+        if (isNull(key)) return null
+        val value = optString(key).trim()
+        return value.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
     }
 
     companion object {

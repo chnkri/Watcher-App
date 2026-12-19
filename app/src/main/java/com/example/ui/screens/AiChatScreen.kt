@@ -86,7 +86,9 @@ import com.example.R
 import com.example.data.model.NetflixCountry
 import com.example.data.model.RecommendedTitle
 import com.example.data.model.StreamingTitle
+import com.example.data.model.TitleMaturityClassifier
 import com.example.data.model.WatchlistItem
+import com.example.ui.components.AgeCertificationBadge
 import com.example.ui.components.ImdbRatingPill
 import com.example.ui.components.MediaTypeBadge
 import com.example.ui.components.QuickWatchlistBookmarkButton
@@ -1004,12 +1006,23 @@ private fun ChatSuggestedTitleCard(
                         )
                 )
 
-                MediaTypeBadge(
-                    mediaType = title.mediaType,
+                Row(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(8.dp)
-                )
+                        .padding(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MediaTypeBadge(mediaType = title.mediaType)
+                    val isAdult = TitleMaturityClassifier.is18PlusOrAdult(title)
+                    if (isAdult || !title.ageCertification.isNullOrBlank()) {
+                        AgeCertificationBadge(
+                            certification = title.ageCertification,
+                            is18Plus = isAdult,
+                            modifier = Modifier.testTag("maturity_badge_chat_${title.id}")
+                        )
+                    }
+                }
 
                 if (title.homeStreamingOffers.isNotEmpty()) {
                     Row(

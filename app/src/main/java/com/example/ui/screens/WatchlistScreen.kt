@@ -294,6 +294,7 @@ fun WatchlistAuthScreen(
                                         },
                                         onAuthCancelled = {
                                             isSigningIn = false
+                                            authError = context.getString(R.string.auth_cancelled_message)
                                         }
                                     )
                                 },
@@ -672,6 +673,7 @@ fun WatchlistScreen(
                                             },
                                             onAuthCancelled = {
                                                 isSyncingGoogle = false
+                                                googleSyncError = context.getString(R.string.auth_cancelled_message)
                                             }
                                         )
                                     },

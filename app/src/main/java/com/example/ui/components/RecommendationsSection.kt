@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.model.RecommendedTitle
 import com.example.data.model.StreamingTitle
+import com.example.data.model.TitleMaturityClassifier
 import com.example.data.model.WatchlistItem
 import com.example.ui.viewmodel.RecommendationsUiState
 
@@ -292,7 +293,20 @@ private fun RecommendationCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    MediaTypeBadge(mediaType = title.mediaType)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        MediaTypeBadge(mediaType = title.mediaType)
+                        val isAdult = TitleMaturityClassifier.is18PlusOrAdult(title)
+                        if (isAdult || !title.ageCertification.isNullOrBlank()) {
+                            AgeCertificationBadge(
+                                certification = title.ageCertification,
+                                is18Plus = isAdult,
+                                modifier = Modifier.testTag("maturity_badge_rec_${title.id}")
+                            )
+                        }
+                    }
 
                     Surface(
                         shape = CircleShape,

@@ -6,6 +6,7 @@ import com.example.data.model.AppDisplayPreferences
 import com.example.data.model.ContentSafetyFilter
 import com.example.data.model.CustomWatchlistKind
 import com.example.data.model.DiscoveryGenre
+import com.example.data.model.MaturityTier
 import com.example.data.model.MediaFilter
 import com.example.data.model.MediaType
 import com.example.data.model.StreamingTitle
@@ -279,16 +280,113 @@ class DiscoveryAndWidgetLogicTest {
             ageCertification = null
         )
 
-        val catalog = listOf(familyShow, adultCertifiedSeries, uncertifiedEroticTitle, uncertifiedKamasutraTitle)
+        val uncertifiedBadGuy = StreamingTitle(
+            id = "s5",
+            title = "Bad Guy",
+            mediaType = MediaType.MOVIE,
+            releaseYear = 2002,
+            posterUrl = null,
+            shortDescription = "A ruthless pimp tricks a college student into prostitution.",
+            imdbScore = 6.9,
+            runtimeMinutes = 100,
+            genres = listOf("Drama"),
+            justWatchPath = null,
+            ageCertification = "null"
+        )
+        val uncertifiedSwingers = StreamingTitle(
+            id = "s6",
+            title = "Swingers",
+            mediaType = MediaType.MOVIE,
+            releaseYear = 2002,
+            posterUrl = null,
+            shortDescription = "Two couples decide to sexually experiment with each other.",
+            imdbScore = 5.4,
+            runtimeMinutes = 95,
+            genres = listOf("Comedy"),
+            justWatchPath = null,
+            ageCertification = null
+        )
+        val uncertifiedTokyo = StreamingTitle(
+            id = "s7",
+            title = "Tokyo Decadence",
+            mediaType = MediaType.MOVIE,
+            releaseYear = 1992,
+            posterUrl = null,
+            shortDescription = "A young hooker serves sadomasochists in Tokyo.",
+            imdbScore = 6.3,
+            runtimeMinutes = 112,
+            genres = listOf("Drama"),
+            justWatchPath = null,
+            ageCertification = null
+        )
+        val uncertifiedLawyersWife = StreamingTitle(
+            id = "s8",
+            title = "A Good Lawyer's Wife",
+            mediaType = MediaType.MOVIE,
+            releaseYear = 2003,
+            posterUrl = null,
+            shortDescription = "While her husband has an extramarital affair, she starts a secret relationship with a teenage boy.",
+            imdbScore = 6.5,
+            runtimeMinutes = 104,
+            genres = listOf("Drama"),
+            justWatchPath = null,
+            ageCertification = null
+        )
+        val certifiedUa16Show = StreamingTitle(
+            id = "s9",
+            title = "She",
+            mediaType = MediaType.SERIES,
+            releaseYear = 2020,
+            posterUrl = null,
+            shortDescription = "An undercover mission awakens her dormant sexuality.",
+            imdbScore = 6.4,
+            runtimeMinutes = 40,
+            genres = listOf("Crime", "Drama"),
+            justWatchPath = null,
+            ageCertification = "UA16+"
+        )
+
+        val catalog = listOf(
+            familyShow,
+            adultCertifiedSeries,
+            uncertifiedEroticTitle,
+            uncertifiedKamasutraTitle,
+            uncertifiedBadGuy,
+            uncertifiedSwingers,
+            uncertifiedTokyo,
+            uncertifiedLawyersWife,
+            certifiedUa16Show
+        )
 
         val hidden18 = catalog.filter { ContentSafetyFilter.HIDE_18_PLUS.matches(it) }
-        assertEquals(listOf("Panchayat"), hidden18.map { it.title })
+        assertEquals(listOf("Panchayat", "She"), hidden18.map { it.title })
 
         val only18 = catalog.filter { ContentSafetyFilter.ONLY_18_PLUS.matches(it) }
-        assertEquals(listOf("365 dni", "Erotic Stories", "The Kamasutra Garden"), only18.map { it.title })
+        assertEquals(
+            listOf(
+                "365 dni",
+                "Erotic Stories",
+                "The Kamasutra Garden",
+                "Bad Guy",
+                "Swingers",
+                "Tokyo Decadence",
+                "A Good Lawyer's Wife"
+            ),
+            only18.map { it.title }
+        )
 
         val allTitles = catalog.filter { ContentSafetyFilter.ALL.matches(it) }
-        assertEquals(4, allTitles.size)
+        assertEquals(9, allTitles.size)
+
+        assertEquals("A • 18+", TitleMaturityClassifier.formatBadgeLabel("A", is18Plus = true))
+        assertEquals("TV-MA", TitleMaturityClassifier.formatBadgeLabel("TV-MA", is18Plus = true))
+        assertEquals("UA16+", TitleMaturityClassifier.formatBadgeLabel("UA16+", is18Plus = false))
+        assertEquals("18+", TitleMaturityClassifier.formatBadgeLabel(null, is18Plus = true))
+        assertEquals("18+", TitleMaturityClassifier.formatBadgeLabel("null", is18Plus = true))
+        assertNull(TitleMaturityClassifier.formatBadgeLabel("null", is18Plus = false))
+        assertEquals(MaturityTier.ADULT_18_PLUS, TitleMaturityClassifier.maturityTier("A", is18Plus = true))
+        assertEquals(MaturityTier.TEEN_MATURE, TitleMaturityClassifier.maturityTier("UA16+", is18Plus = false))
+        assertEquals(MaturityTier.GENERAL, TitleMaturityClassifier.maturityTier("U", is18Plus = false))
 
         assertEquals(ContentSafetyFilter.HIDE_18_PLUS, ContentSafetyFilter.DEFAULT)
         assertEquals(ContentSafetyFilter.ONLY_18_PLUS, ContentSafetyFilter.fromStored("only_18_plus"))

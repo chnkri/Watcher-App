@@ -57,6 +57,12 @@ enum class ContentSafetyFilter(
     }
 }
 
+enum class MaturityTier {
+    GENERAL,
+    TEEN_MATURE,
+    ADULT_18_PLUS
+}
+
 object TitleMaturityClassifier {
     private val SAFE_CERTIFICATIONS = setOf(
         "U", "G", "PG", "PG-13", "PG13",
@@ -65,6 +71,13 @@ object TitleMaturityClassifier {
         "U/A 7+", "U/A 13+", "U/A 16+", "U/A7+", "U/A13+", "U/A16+",
         "12", "12A", "12+", "13", "13+", "14", "14+", "15", "15+", "16", "16+",
         "FSK 0", "FSK 6", "FSK 12", "FSK 16", "AL", "ALL", "APPROVED", "PASSED"
+    )
+
+    private val TEEN_MATURE_CERTIFICATIONS = setOf(
+        "R", "PG-13", "PG13", "TV-14", "UA", "U/A", "UA13+", "UA16+",
+        "U/A 13+", "U/A 16+", "U/A13+", "U/A16+",
+        "12", "12A", "12+", "13", "13+", "14", "14+", "15", "15+", "16", "16+",
+        "FSK 12", "FSK 16"
     )
 
     private val ADULT_CERTIFICATIONS = setOf(
@@ -83,17 +96,26 @@ object TitleMaturityClassifier {
     )
 
     private val TITLE_ADULT_REGEX = Regex(
-        "\\b(sex|erotic|erotica|eroticism|kamasutra|kama\\s+sutra|porn|porno|pornographic|pornography|xxx|softcore|hardcore|hentai|nude|nudity|stripper|striptease|brothel|18\\+)\\b",
+        "\\b(sex|sexy|sexual|erotic|erotica|eroticism|kamasutra|kama\\s+sutra|porn|porno|pornographic|pornography|xxx|softcore|hardcore|hentai|nude|nudity|nudist|stripper|striptease|stripclub|brothel|swingers|fetish|bdsm|sadomasochist|prostitute|prostitution|escort|hooker|playboy|voyeur|voyeurism|uncensored|nympho|nymphomaniac|orgy|18\\+)\\b",
         RegexOption.IGNORE_CASE
     )
 
     private val DESCRIPTION_ADULT_REGEX = Regex(
-        "\\b(erotic|erotica|eroticism|kamasutra|kama\\s+sutra|porn|porno|pornographic|pornography|xxx|softcore|hardcore|hentai|brothel|striptease|nude\\s+photograph(?:s|y)?|nude\\s+calendar|full[- ]frontal|explicit\\s+sex|sexual\\s+intimacy|sex\\s+and\\s+intimacy|advice\\s+on\\s+sex|addition\\s+of\\s+erotic|high[- ]?price[d]?\\s+escorts?|adult\\s+film(?:s)?)\\b",
+        "\\b(erotic|erotica|eroticism|kamasutra|kama\\s+sutra|porn|porno|pornographic|pornography|xxx|softcore|hardcore|hentai|brothel|striptease|stripper|nudist(?:s)?|nude\\s+photograph(?:s|y)?|nude\\s+calendar|full[- ]frontal|explicit\\s+sex|sexual\\s+intimacy|sex\\s+and\\s+intimacy|just\\s+sex|advice\\s+on\\s+sex|sex\\s+work(?:er)?|sexual\\s+exploration|sexual\\s+landscape|sexually\\s+experiment|prostitution|prostitute|pimp|hooker|high[- ]?price[d]?\\s+escorts?|adult\\s+film(?:s)?|sadomasochist(?:s)?|bdsm|fetish(?:ism)?|sensual\\s+encounters|nymphomaniac)\\b",
         RegexOption.IGNORE_CASE
     )
 
+    // Stronger synopsis matching when a title has no official rating/certification yet
+    private val UNCERTIFIED_ADULT_REGEX = Regex(
+        "\\b(sex|sexually|sexual\\s+encounter(?:s)?|sexual\\s+awakening|sexual\\s+desire(?:s)?|extramarital\\s+affair|teenage\\s+boy|womanizer|bikini[- ]clad|voyeur(?:ism|istic)?|orgy|orgies|strip\\s+club|sex\\s+trade|sex\\s+industry|naked\\s+photo(?:s)?|nudity)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun sanitizeCertification(raw: String?): String? =
+        raw?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+
     fun is18PlusCertification(certification: String?): Boolean {
-        val raw = certification?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotBlank() }
+        val raw = sanitizeCertification(certification)?.uppercase(Locale.US)
             ?: return false
         if (raw in SAFE_CERTIFICATIONS) return false
         if (raw in ADULT_CERTIFICATIONS) return true
@@ -122,14 +144,49 @@ object TitleMaturityClassifier {
             return true
         }
         val desc = title.shortDescription
-        if (!desc.isNullOrBlank() && DESCRIPTION_ADULT_REGEX.containsMatchIn(desc)) {
-            return true
+        if (!desc.isNullOrBlank()) {
+            if (DESCRIPTION_ADULT_REGEX.containsMatchIn(desc)) {
+                return true
+            }
+            if (sanitizeCertification(title.ageCertification) == null && UNCERTIFIED_ADULT_REGEX.containsMatchIn(desc)) {
+                return true
+            }
         }
         return false
     }
 
     fun is18PlusOrAdult(title: StreamingTitle): Boolean =
         is18PlusCertification(title.ageCertification) || hasAdultContentSignals(title)
+
+    fun maturityTier(certification: String?, is18Plus: Boolean): MaturityTier {
+        if (is18Plus || is18PlusCertification(certification)) return MaturityTier.ADULT_18_PLUS
+        val normalized = sanitizeCertification(certification)?.uppercase(Locale.US).orEmpty()
+        return if (normalized in TEEN_MATURE_CERTIFICATIONS ||
+            normalized.contains("16") ||
+            normalized.contains("14") ||
+            normalized.contains("13")
+        ) {
+            MaturityTier.TEEN_MATURE
+        } else {
+            MaturityTier.GENERAL
+        }
+    }
+
+    fun formatBadgeLabel(
+        certification: String?,
+        is18Plus: Boolean,
+        fallback18PlusLabel: String = "18+"
+    ): String? {
+        val raw = sanitizeCertification(certification)
+        if (!is18Plus) return raw
+        if (raw == null) return fallback18PlusLabel
+        val upper = raw.uppercase(Locale.US)
+        return when {
+            upper.contains("18") || upper == "NC-17" || upper == "NC17" || upper == "TV-MA" || upper == "XXX" -> raw
+            upper == "A" -> "A • $fallback18PlusLabel"
+            else -> "$raw • $fallback18PlusLabel"
+        }
+    }
 }
 
 enum class VideoQuality(val label: String, val rank: Int) {

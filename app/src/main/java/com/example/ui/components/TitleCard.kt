@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.model.MaturityTier
 import com.example.data.model.MediaFilter
 import com.example.data.model.MediaType
 import com.example.data.model.StreamingTitle
@@ -136,7 +137,8 @@ fun TitleListCard(
                         if (isAdult || !title.ageCertification.isNullOrBlank()) {
                             AgeCertificationBadge(
                                 certification = title.ageCertification,
-                                is18Plus = isAdult
+                                is18Plus = isAdult,
+                                modifier = Modifier.testTag("maturity_badge_list_${title.id}")
                             )
                         }
                         title.releaseYear?.let { year ->
@@ -383,15 +385,17 @@ fun TitlePosterGridCard(
                     if (title.genres.isNotEmpty()) add(title.genres.first())
                 }.joinToString(" • ")
                 val isAdult = TitleMaturityClassifier.is18PlusOrAdult(title)
-                if (meta.isNotEmpty() || isAdult) {
+                val hasMaturityBadge = isAdult || !title.ageCertification.isNullOrBlank()
+                if (meta.isNotEmpty() || hasMaturityBadge) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        if (isAdult) {
+                        if (hasMaturityBadge) {
                             AgeCertificationBadge(
                                 certification = title.ageCertification,
-                                is18Plus = true
+                                is18Plus = isAdult,
+                                modifier = Modifier.testTag("maturity_badge_grid_${title.id}")
                             )
                         }
                         if (meta.isNotEmpty()) {
@@ -569,39 +573,49 @@ fun AgeCertificationBadge(
     is18Plus: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val label = if (is18Plus) {
-        certification?.trim()?.takeIf { it.isNotBlank() && (it.contains("18") || it == "NC-17" || it == "TV-MA") }
-            ?: stringResource(R.string.badge_18_plus)
-    } else {
-        certification?.trim().orEmpty()
+    val fallbackLabel = stringResource(R.string.badge_18_plus)
+    val label = TitleMaturityClassifier.formatBadgeLabel(
+        certification = certification,
+        is18Plus = is18Plus,
+        fallback18PlusLabel = fallbackLabel
+    ) ?: return
+    val tier = TitleMaturityClassifier.maturityTier(
+        certification = certification,
+        is18Plus = is18Plus
+    )
+    val cd = stringResource(R.string.badge_maturity_cd, label)
+    val containerColor = when (tier) {
+        MaturityTier.ADULT_18_PLUS -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.90f)
+        MaturityTier.TEEN_MATURE -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+        MaturityTier.GENERAL -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
-    if (label.isBlank()) return
+    val borderColor = when (tier) {
+        MaturityTier.ADULT_18_PLUS -> MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
+        MaturityTier.TEEN_MATURE -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)
+        MaturityTier.GENERAL -> MaterialTheme.colorScheme.outlineVariant
+    }
+    val textColor = when (tier) {
+        MaturityTier.ADULT_18_PLUS -> MaterialTheme.colorScheme.onErrorContainer
+        MaturityTier.TEEN_MATURE -> MaterialTheme.colorScheme.secondary
+        MaturityTier.GENERAL -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
     Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(6.dp),
-        color = if (is18Plus) {
-            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.9f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh
+        modifier = modifier.semantics(mergeDescendants = true) {
+            contentDescription = cd
         },
-        border = BorderStroke(
-            width = 0.7.dp,
-            color = if (is18Plus) {
-                MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
-            } else {
-                MaterialTheme.colorScheme.outlineVariant
-            }
-        )
+        shape = RoundedCornerShape(5.dp),
+        color = containerColor,
+        border = BorderStroke(width = 0.7.dp, color = borderColor)
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (is18Plus) {
-                MaterialTheme.colorScheme.onErrorContainer
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold
+            ),
+            color = textColor,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
         )
     }
 }

@@ -1,6 +1,5 @@
 package com.example.data.firebase
 
-import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -10,7 +9,9 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
+import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -42,30 +43,16 @@ private fun Context.findActivity(): Activity? {
     return current as? Activity
 }
 
-@SuppressLint("DiscouragedApi")
 private fun resolveWebClientId(context: Context): String? =
-    runCatching {
-        val resId = context.resources.getIdentifier(
-            "default_web_client_id",
-            "string",
-            context.packageName
-        )
-        if (resId != 0) context.getString(resId) else null
-    }
+    runCatching { context.getString(R.string.default_web_client_id) }
         .getOrNull()
+        ?.trim()
         ?.takeIf { it.isNotBlank() }
 
-@SuppressLint("DiscouragedApi")
 fun resolveFirestoreDatabaseId(context: Context): String =
-    runCatching {
-        val resId = context.resources.getIdentifier(
-            "firestore_database_id",
-            "string",
-            context.packageName
-        )
-        if (resId != 0) context.getString(resId) else null
-    }
+    runCatching { context.getString(R.string.firestore_database_id) }
         .getOrNull()
+        ?.trim()
         ?.takeIf { it.isNotBlank() }
         ?: "(default)"
 
@@ -105,10 +92,11 @@ fun attemptAutoSignIn(
     val request = GetCredentialRequest.Builder()
         .addCredentialOption(googleIdOption)
         .build()
+    val credentialContext = context.findActivity() ?: context
 
     scope.launch {
         try {
-            val credential = credentialManager.getCredential(context, request).credential
+            val credential = credentialManager.getCredential(credentialContext, request).credential
             if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(credential.data).idToken
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
@@ -139,7 +127,7 @@ fun onGoogleSignInClicked(
 ) {
     val activity = context.findActivity()
     if (activity == null) {
-        onAuthError("Unable to launch Google Sign-In from this context.")
+        onAuthError("Unable to launch Google Sign-In from this screen.")
         return
     }
     if (FirebaseApp.getApps(context).isEmpty()) {
@@ -151,29 +139,50 @@ fun onGoogleSignInClicked(
         onAuthError("Google Sign-In configuration missing in this build.")
         return
     }
+
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-    val request = GetCredentialRequest.Builder()
+    val primaryRequest = GetCredentialRequest.Builder()
         .addCredentialOption(signInOption)
         .build()
 
     scope.launch {
         try {
-            val credential = credentialManager.getCredential(activity, request).credential
+            val result = try {
+                credentialManager.getCredential(activity, primaryRequest)
+            } catch (noCred: NoCredentialException) {
+                Log.w(AUTH_TAG, "GetSignInWithGoogleOption found no credential, falling back to GetGoogleIdOption", noCred)
+                val fallbackOption = GetGoogleIdOption.Builder()
+                    .setFilterByAuthorizedAccounts(false)
+                    .setServerClientId(clientId)
+                    .build()
+                val fallbackRequest = GetCredentialRequest.Builder()
+                    .addCredentialOption(fallbackOption)
+                    .build()
+                credentialManager.getCredential(activity, fallbackRequest)
+            }
+
+            val credential = result.credential
             if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(credential.data).idToken
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 onAuthSuccess()
             } else {
-                onAuthError("Unexpected credential type received.")
+                onAuthError("Unexpected credential type received from Google Sign-In.")
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: GetCredentialCancellationException) {
-            Log.w(AUTH_TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
+            Log.w(AUTH_TAG, "Google Sign-In cancelled or dismissed by Credential Manager: ${e.message}", e)
             onAuthCancelled()
         } catch (e: NoCredentialException) {
             Log.w(AUTH_TAG, "No Google account available for sign-in: ${e.message}", e)
-            onAuthError("No Google account found on this device. Add a Google account in Settings or continue with phone-only watchlist.")
+            onAuthError("No Google account is signed in on this device. Add a Google account in device Settings or use phone-only Watchlist.")
+        } catch (e: GetCredentialException) {
+            Log.e(AUTH_TAG, "Credential Manager error (${e.type}): ${e.errorMessage}", e)
+            onAuthError(
+                e.errorMessage?.toString()?.takeIf { it.isNotBlank() }
+                    ?: "Google Sign-In failed (${e.type})."
+            )
         } catch (e: Exception) {
             Log.e(AUTH_TAG, "Google Sign-In failed", e)
             onAuthError(e.localizedMessage ?: "Google Sign-In failed.")
@@ -199,3 +208,4 @@ fun signOutUser(
         }
     }
 }
+
