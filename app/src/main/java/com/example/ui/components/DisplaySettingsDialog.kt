@@ -57,6 +57,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.data.model.AppColorTheme
 import com.example.data.model.AppDisplayPreferences
+import com.example.data.model.ContentSafetyFilter
 import kotlin.math.roundToInt
 
 /**
@@ -273,6 +274,23 @@ fun DisplaySettingsDialog(
                         )
                     }
 
+                    PreferenceToggleRow(
+                        title = stringResource(R.string.pref_hide_18_plus_title),
+                        subtitle = stringResource(R.string.pref_hide_18_plus_desc),
+                        checked = preferences.contentSafetyFilter == ContentSafetyFilter.HIDE_18_PLUS,
+                        onCheckedChange = { hide18Plus ->
+                            onUpdatePreferences(
+                                preferences.copy(
+                                    contentSafetyFilter = if (hide18Plus) {
+                                        ContentSafetyFilter.HIDE_18_PLUS
+                                    } else {
+                                        ContentSafetyFilter.ALL
+                                    }
+                                )
+                            )
+                        },
+                        testTagName = "toggle_hide_18_plus"
+                    )
                     PreferenceToggleRow(
                         title = stringResource(R.string.pref_discovery_filters_title),
                         subtitle = stringResource(R.string.pref_discovery_filters_desc),

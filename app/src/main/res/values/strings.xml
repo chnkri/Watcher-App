@@ -339,4 +339,17 @@
     <string name="widget_glyph_configure" translatable="false">⚙</string>
     <string name="widget_glyph_prev" translatable="false">‹</string>
     <string name="widget_glyph_next" translatable="false">›</string>
+    <string name="filter_safety_hide_18">Hide 18+</string>
+    <string name="filter_safety_all">All Ratings</string>
+    <string name="filter_safety_only_18">18+ Only</string>
+    <string name="filter_safety_hide_18_desc">Filters out 18+ rated and adult movies &amp; series</string>
+    <string name="filter_safety_all_desc">Includes all age ratings and adult titles</string>
+    <string name="filter_safety_only_18_desc">Shows only 18+ rated or adult movies &amp; series</string>
+    <string name="filter_safety_menu_cd">18+ content filter</string>
+    <string name="search_hidden_18_plus_count">%1$d 18+ hidden</string>
+    <string name="search_show_all_18_plus_cta">Show All (Include 18+)</string>
+    <string name="search_empty_filtered_18_subtitle">%1$d 18+ matching title(s) are currently hidden by your Hide 18+ filter.</string>
+    <string name="pref_hide_18_plus_title">Hide 18+ &amp; Adult Content</string>
+    <string name="pref_hide_18_plus_desc">Filter out 18+ rated and adult movies &amp; series on Trending and Search.</string>
+    <string name="badge_18_plus">18+</string>
 </resources>

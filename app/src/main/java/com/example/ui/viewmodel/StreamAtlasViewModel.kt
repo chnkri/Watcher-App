@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.UserPreferencesRepository
 import com.example.data.model.AppDisplayPreferences
+import com.example.data.model.ContentSafetyFilter
 import com.example.data.model.DiscoveryGenre
 import com.example.data.model.GlobalAvailabilityReport
 import com.example.data.model.LibraryServiceFilter
@@ -18,6 +19,7 @@ import com.example.data.model.SeriesSeasonReport
 import com.example.data.model.StreamingTitle
 import com.example.data.model.WatchlistSortMode
 import com.example.data.model.WorldRegion
+import com.example.data.remote.CatalogTitlesResult
 import com.example.data.repository.StreamingRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -57,6 +59,8 @@ data class SearchTabState(
     val detectedGenre: DiscoveryGenre? = null,
     val minImdbScore: Double? = null,
     val selectedService: LibraryServiceFilter = LibraryServiceFilter.ALL,
+    val contentSafetyFilter: ContentSafetyFilter = ContentSafetyFilter.DEFAULT,
+    val hidden18PlusCount: Int = 0,
     val isSearchActive: Boolean = false,
     val trendingState: TitlesUiState = TitlesUiState.Loading,
     val searchState: TitlesUiState = TitlesUiState.Success(emptyList())
@@ -147,7 +151,9 @@ class StreamAtlasViewModel(application: Application) : AndroidViewModel(applicat
     init {
         viewModelScope.launch {
             val savedCode = preferences.homeCountryCode.first()
+            val savedDisplay = preferences.displayPreferences.first()
             val initialCountry = NetflixCountryCatalog.findByCode(savedCode)
+            _searchTabState.update { it.copy(contentSafetyFilter = savedDisplay.contentSafetyFilter) }
             loadTrendingStreaming(initialCountry.code, MediaFilter.ALL)
         }
     }
@@ -238,6 +244,17 @@ class StreamAtlasViewModel(application: Application) : AndroidViewModel(applicat
         refreshSearchOrDiscover()
     }
 
+    fun onSearchContentSafetyChanged(filter: ContentSafetyFilter) {
+        val current = _searchTabState.value
+        val latestDisplay = displayPreferences.value
+        if (current.contentSafetyFilter == filter && latestDisplay.contentSafetyFilter == filter) return
+        _searchTabState.update { it.copy(contentSafetyFilter = filter) }
+        viewModelScope.launch {
+            preferences.setDisplayPreferences(latestDisplay.copy(contentSafetyFilter = filter))
+        }
+        refreshSearchOrDiscover()
+    }
+
     fun onClearDiscoveryFilters() {
         val current = _searchTabState.value
         if (!current.hasActiveDiscoveryFilters) return
@@ -310,10 +327,17 @@ class StreamAtlasViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun updateDisplayPreferences(updated: AppDisplayPreferences) {
+        val safetyChanged = updated.contentSafetyFilter != _searchTabState.value.contentSafetyFilter
+        if (safetyChanged) {
+            _searchTabState.update { it.copy(contentSafetyFilter = updated.contentSafetyFilter) }
+        }
         viewModelScope.launch {
             preferences.setDisplayPreferences(updated)
             com.example.widget.WatchlistWidgetStore.saveColorTheme(getApplication(), updated.colorTheme)
             com.example.widget.WatchlistWidgetProvider.notifyAllWidgets(getApplication())
+        }
+        if (safetyChanged) {
+            refreshSearchOrDiscover()
         }
     }
 
@@ -322,7 +346,8 @@ class StreamAtlasViewModel(application: Application) : AndroidViewModel(applicat
         updateDisplayPreferences(
             AppDisplayPreferences.MINIMAL.copy(
                 liquidGlassIntensity = current.liquidGlassIntensity,
-                colorTheme = current.colorTheme
+                colorTheme = current.colorTheme,
+                contentSafetyFilter = current.contentSafetyFilter
             )
         )
     }
@@ -332,7 +357,8 @@ class StreamAtlasViewModel(application: Application) : AndroidViewModel(applicat
         updateDisplayPreferences(
             AppDisplayPreferences.DETAILED.copy(
                 liquidGlassIntensity = current.liquidGlassIntensity,
-                colorTheme = current.colorTheme
+                colorTheme = current.colorTheme,
+                contentSafetyFilter = current.contentSafetyFilter
             )
         )
     }
@@ -354,39 +380,47 @@ class StreamAtlasViewModel(application: Application) : AndroidViewModel(applicat
             preferences.addRecentSearch(query)
         }
         try {
-            val results = if (genreMatch != null) {
+            val catalogResult: CatalogTitlesResult = if (genreMatch != null) {
                 val effectiveFilter = genreMatch.mediaFilterOverride ?: current.mediaFilter
-                val discovered = repository.discoverTitles(
+                val discovered = repository.discoverTitlesWithStats(
                     countryCode = countryCodeOverride,
                     filter = effectiveFilter,
                     genre = genreMatch.genre,
                     minImdbScore = current.minImdbScore,
-                    serviceFilter = current.selectedService
+                    serviceFilter = current.selectedService,
+                    contentSafetyFilter = current.contentSafetyFilter
                 )
-                if (discovered.isNotEmpty()) {
+                if (discovered.titles.isNotEmpty() || discovered.hidden18PlusCount > 0) {
                     discovered
                 } else {
-                    repository.searchTitles(
+                    repository.searchTitlesWithStats(
                         query = query,
                         countryCode = countryCodeOverride,
                         filter = effectiveFilter,
                         genre = genreMatch.genre,
                         minImdbScore = current.minImdbScore,
-                        serviceFilter = current.selectedService
+                        serviceFilter = current.selectedService,
+                        contentSafetyFilter = current.contentSafetyFilter
                     )
                 }
             } else {
-                repository.searchTitles(
+                repository.searchTitlesWithStats(
                     query = query,
                     countryCode = countryCodeOverride,
                     filter = current.mediaFilter,
                     genre = current.selectedGenre,
                     minImdbScore = current.minImdbScore,
-                    serviceFilter = current.selectedService
+                    serviceFilter = current.selectedService,
+                    contentSafetyFilter = current.contentSafetyFilter
                 )
             }
-            _searchTabState.update { it.copy(searchState = TitlesUiState.Success(results)) }
-            enrichSearchRatings(results)
+            _searchTabState.update {
+                it.copy(
+                    searchState = TitlesUiState.Success(catalogResult.titles),
+                    hidden18PlusCount = catalogResult.hidden18PlusCount
+                )
+            }
+            enrichSearchRatings(catalogResult.titles)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -413,15 +447,21 @@ class StreamAtlasViewModel(application: Application) : AndroidViewModel(applicat
         trendingJob = viewModelScope.launch {
             _searchTabState.update { it.copy(trendingState = TitlesUiState.Loading) }
             try {
-                val titles = repository.discoverTitles(
+                val catalogResult = repository.discoverTitlesWithStats(
                     countryCode = countryCode,
                     filter = current.mediaFilter,
                     genre = current.selectedGenre,
                     minImdbScore = current.minImdbScore,
-                    serviceFilter = current.selectedService
+                    serviceFilter = current.selectedService,
+                    contentSafetyFilter = current.contentSafetyFilter
                 )
-                _searchTabState.update { it.copy(trendingState = TitlesUiState.Success(titles)) }
-                enrichTrendingRatings(titles)
+                _searchTabState.update {
+                    it.copy(
+                        trendingState = TitlesUiState.Success(catalogResult.titles),
+                        hidden18PlusCount = catalogResult.hidden18PlusCount
+                    )
+                }
+                enrichTrendingRatings(catalogResult.titles)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

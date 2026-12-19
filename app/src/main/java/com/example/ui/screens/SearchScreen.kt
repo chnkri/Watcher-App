@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.MovieFilter
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SearchOff
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AssistChip
@@ -79,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.model.AppDisplayPreferences
+import com.example.data.model.ContentSafetyFilter
 import com.example.data.model.DiscoveryGenre
 import com.example.data.model.LibraryServiceFilter
 import com.example.data.model.MediaFilter
@@ -114,6 +116,7 @@ fun SearchScreen(
     onGenreChanged: (DiscoveryGenre) -> Unit,
     onMinRatingChanged: (Double?) -> Unit,
     onServiceChanged: (LibraryServiceFilter) -> Unit,
+    onContentSafetyFilterChanged: (ContentSafetyFilter) -> Unit = {},
     onClearDiscoveryFilters: () -> Unit,
     onClearRecentSearches: () -> Unit,
     onOpenHomeRegionPicker: () -> Unit,
@@ -238,18 +241,20 @@ fun SearchScreen(
                 }
             }
 
-            // Genre, IMDb Rating, and Streaming App Discovery Filters
+            // Genre, IMDb Rating, 18+ Filter, and Streaming App Discovery Filters
             if (showFilters) {
                 item(key = "discovery_filters_bar") {
                     DiscoveryFiltersStrip(
                         selectedGenre = state.selectedGenre,
                         minImdbScore = state.minImdbScore,
                         selectedService = state.selectedService,
+                        contentSafetyFilter = state.contentSafetyFilter,
                         homeCountryCode = homeCountry.code,
                         hasActiveFilters = state.hasActiveDiscoveryFilters,
                         onGenreChanged = onGenreChanged,
                         onMinRatingChanged = onMinRatingChanged,
                         onServiceChanged = onServiceChanged,
+                        onContentSafetyFilterChanged = onContentSafetyFilterChanged,
                         onClearFilters = onClearDiscoveryFilters
                     )
                 }
@@ -258,8 +263,14 @@ fun SearchScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
+                            .padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        ContentSafetyDropdownPill(
+                            selected = state.contentSafetyFilter,
+                            onSelected = onContentSafetyFilterChanged
+                        )
                         CompactFilterDropdownPill(
                             label = stringResource(R.string.search_filters_toggle_cta),
                             active = false,
@@ -425,7 +436,12 @@ fun SearchScreen(
                             item(key = "search_empty") {
                                 EmptySearchState(
                                     hasActiveFilters = state.hasActiveDiscoveryFilters,
+                                    hidden18PlusCount = state.hidden18PlusCount,
+                                    contentSafetyFilter = state.contentSafetyFilter,
                                     onClearFilters = onClearDiscoveryFilters,
+                                    onInclude18Plus = {
+                                        onContentSafetyFilterChanged(ContentSafetyFilter.ALL)
+                                    },
                                     modifier = Modifier.padding(horizontal = 16.dp)
                                 )
                             }
@@ -519,11 +535,32 @@ fun SearchScreen(
                             }
                         }
 
-                        Text(
-                            text = stringResource(R.string.search_quick_add_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.search_quick_add_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (state.hidden18PlusCount > 0 &&
+                                state.contentSafetyFilter == ContentSafetyFilter.HIDE_18_PLUS
+                            ) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = stringResource(
+                                        R.string.search_hidden_18_plus_count,
+                                        state.hidden18PlusCount
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.testTag("trending_hidden_18_plus_badge")
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -552,7 +589,12 @@ fun SearchScreen(
                             item(key = "discover_empty") {
                                 EmptySearchState(
                                     hasActiveFilters = state.hasActiveDiscoveryFilters,
+                                    hidden18PlusCount = state.hidden18PlusCount,
+                                    contentSafetyFilter = state.contentSafetyFilter,
                                     onClearFilters = onClearDiscoveryFilters,
+                                    onInclude18Plus = {
+                                        onContentSafetyFilterChanged(ContentSafetyFilter.ALL)
+                                    },
                                     modifier = Modifier.padding(horizontal = 16.dp)
                                 )
                             }
@@ -597,11 +639,13 @@ private fun DiscoveryFiltersStrip(
     selectedGenre: DiscoveryGenre,
     minImdbScore: Double?,
     selectedService: LibraryServiceFilter,
+    contentSafetyFilter: ContentSafetyFilter,
     homeCountryCode: String,
     hasActiveFilters: Boolean,
     onGenreChanged: (DiscoveryGenre) -> Unit,
     onMinRatingChanged: (Double?) -> Unit,
     onServiceChanged: (LibraryServiceFilter) -> Unit,
+    onContentSafetyFilterChanged: (ContentSafetyFilter) -> Unit,
     onClearFilters: () -> Unit
 ) {
     var genreMenuExpanded by remember { mutableStateOf(false) }
@@ -624,6 +668,13 @@ private fun DiscoveryFiltersStrip(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.testTag("search_discovery_filters_row")
         ) {
+            item(key = "filter_content_safety") {
+                ContentSafetyDropdownPill(
+                    selected = contentSafetyFilter,
+                    onSelected = onContentSafetyFilterChanged
+                )
+            }
+
             item(key = "filter_genre") {
                 Box {
                     CompactFilterDropdownPill(
@@ -773,6 +824,71 @@ private fun DiscoveryFiltersStrip(
                         borderColor = MaterialTheme.colorScheme.outlineVariant,
                         selectedBorderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.72f)
                     )
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContentSafetyDropdownPill(
+    selected: ContentSafetyFilter,
+    onSelected: (ContentSafetyFilter) -> Unit
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val labelRes = when (selected) {
+        ContentSafetyFilter.HIDE_18_PLUS -> R.string.filter_safety_hide_18
+        ContentSafetyFilter.ALL -> R.string.filter_safety_all
+        ContentSafetyFilter.ONLY_18_PLUS -> R.string.filter_safety_only_18
+    }
+    Box {
+        CompactFilterDropdownPill(
+            label = stringResource(labelRes),
+            active = selected != ContentSafetyFilter.ALL,
+            leadingIcon = Icons.Rounded.Shield,
+            onClick = { menuExpanded = true },
+            testTagName = "search_content_safety_dropdown"
+        )
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
+            ContentSafetyFilter.entries.forEach { option ->
+                val optionLabelRes = when (option) {
+                    ContentSafetyFilter.HIDE_18_PLUS -> R.string.filter_safety_hide_18
+                    ContentSafetyFilter.ALL -> R.string.filter_safety_all
+                    ContentSafetyFilter.ONLY_18_PLUS -> R.string.filter_safety_only_18
+                }
+                val optionDescRes = when (option) {
+                    ContentSafetyFilter.HIDE_18_PLUS -> R.string.filter_safety_hide_18_desc
+                    ContentSafetyFilter.ALL -> R.string.filter_safety_all_desc
+                    ContentSafetyFilter.ONLY_18_PLUS -> R.string.filter_safety_only_18_desc
+                }
+                DropdownMenuItem(
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = stringResource(optionLabelRes),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (option == selected) {
+                                    MaterialTheme.colorScheme.secondary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                            Text(
+                                text = stringResource(optionDescRes),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onSelected(option)
+                    },
+                    modifier = Modifier.testTag("search_safety_option_${option.name.lowercase()}")
                 )
             }
         }
@@ -1139,9 +1255,13 @@ private fun AtlasHeroHeader(
 @Composable
 private fun EmptySearchState(
     hasActiveFilters: Boolean = false,
+    hidden18PlusCount: Int = 0,
+    contentSafetyFilter: ContentSafetyFilter = ContentSafetyFilter.DEFAULT,
     onClearFilters: () -> Unit = {},
+    onInclude18Plus: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val hiddenBy18Plus = hidden18PlusCount > 0 && contentSafetyFilter == ContentSafetyFilter.HIDE_18_PLUS
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
@@ -1167,10 +1287,30 @@ private fun EmptySearchState(
                 color = MaterialTheme.colorScheme.onSurface
             )
             Text(
-                text = stringResource(R.string.no_results_subtitle),
+                text = if (hiddenBy18Plus) {
+                    stringResource(R.string.search_empty_filtered_18_subtitle, hidden18PlusCount)
+                } else {
+                    stringResource(R.string.no_results_subtitle)
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (hiddenBy18Plus) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Button(
+                    onClick = onInclude18Plus,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("empty_search_show_all_18_plus_button")
+                ) {
+                    Text(text = stringResource(R.string.search_show_all_18_plus_cta))
+                }
+            }
             if (hasActiveFilters) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Button(

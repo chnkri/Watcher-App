@@ -3,10 +3,13 @@ package com.example.data
 import com.example.data.ai.WatchlistRecommendationService
 import com.example.data.model.AppColorTheme
 import com.example.data.model.AppDisplayPreferences
+import com.example.data.model.ContentSafetyFilter
 import com.example.data.model.CustomWatchlistKind
 import com.example.data.model.DiscoveryGenre
 import com.example.data.model.MediaFilter
 import com.example.data.model.MediaType
+import com.example.data.model.StreamingTitle
+import com.example.data.model.TitleMaturityClassifier
 import com.example.data.model.WatchlistMediaScope
 import com.example.widget.WatchlistWidgetConfig
 import com.example.widget.WatchlistWidgetStore
@@ -201,5 +204,94 @@ class DiscoveryAndWidgetLogicTest {
         assertEquals(AppColorTheme.OBSIDIAN_RUBY, AppColorTheme.fromStored("OBSIDIAN_RUBY"))
         assertEquals(AppColorTheme.STEALTH_BLACK, AppColorTheme.fromStored(null))
         assertEquals(AppColorTheme.STEALTH_BLACK, AppColorTheme.fromStored("NON_EXISTENT"))
+    }
+
+    @Test
+    fun contentSafetyFilterSorts18PlusAndAdultTitlesAccurately() {
+        assertTrue(TitleMaturityClassifier.is18PlusCertification("A"))
+        assertTrue(TitleMaturityClassifier.is18PlusCertification("18+"))
+        assertTrue(TitleMaturityClassifier.is18PlusCertification("18"))
+        assertTrue(TitleMaturityClassifier.is18PlusCertification("NC-17"))
+        assertTrue(TitleMaturityClassifier.is18PlusCertification("TV-MA"))
+        assertTrue(TitleMaturityClassifier.is18PlusCertification("R18+"))
+        assertTrue(TitleMaturityClassifier.is18PlusCertification("FSK 18"))
+        assertTrue(TitleMaturityClassifier.is18PlusCertification("XXX"))
+
+        assertFalse(TitleMaturityClassifier.is18PlusCertification("U"))
+        assertFalse(TitleMaturityClassifier.is18PlusCertification("UA13+"))
+        assertFalse(TitleMaturityClassifier.is18PlusCertification("UA16+"))
+        assertFalse(TitleMaturityClassifier.is18PlusCertification("PG-13"))
+        assertFalse(TitleMaturityClassifier.is18PlusCertification("TV-14"))
+        assertFalse(TitleMaturityClassifier.is18PlusCertification("TV-PG"))
+        assertFalse(TitleMaturityClassifier.is18PlusCertification(""))
+        assertFalse(TitleMaturityClassifier.is18PlusCertification(null))
+
+        val familyShow = StreamingTitle(
+            id = "s1",
+            title = "Panchayat",
+            mediaType = MediaType.SERIES,
+            releaseYear = 2020,
+            posterUrl = null,
+            shortDescription = "An engineering graduate takes a job in a remote village.",
+            imdbScore = 9.0,
+            runtimeMinutes = 35,
+            genres = listOf("Comedy", "Drama"),
+            justWatchPath = null,
+            ageCertification = "UA16+"
+        )
+        val adultCertifiedSeries = StreamingTitle(
+            id = "s2",
+            title = "365 dni",
+            mediaType = MediaType.MOVIE,
+            releaseYear = 2020,
+            posterUrl = null,
+            shortDescription = "Crime romantic drama.",
+            imdbScore = 3.3,
+            runtimeMinutes = 114,
+            genres = listOf("Drama", "Romance"),
+            justWatchPath = null,
+            ageCertification = "A"
+        )
+        val uncertifiedEroticTitle = StreamingTitle(
+            id = "s3",
+            title = "Erotic Stories",
+            mediaType = MediaType.SERIES,
+            releaseYear = 2023,
+            posterUrl = null,
+            shortDescription = "An anthology series exploring sex and intimacy.",
+            imdbScore = 6.2,
+            runtimeMinutes = 40,
+            genres = listOf("Drama"),
+            justWatchPath = null,
+            ageCertification = null
+        )
+        val uncertifiedKamasutraTitle = StreamingTitle(
+            id = "s4",
+            title = "The Kamasutra Garden",
+            mediaType = MediaType.MOVIE,
+            releaseYear = 2020,
+            posterUrl = null,
+            shortDescription = "He visits a brothel for the first time.",
+            imdbScore = 5.5,
+            runtimeMinutes = 90,
+            genres = listOf("Romance"),
+            justWatchPath = null,
+            ageCertification = null
+        )
+
+        val catalog = listOf(familyShow, adultCertifiedSeries, uncertifiedEroticTitle, uncertifiedKamasutraTitle)
+
+        val hidden18 = catalog.filter { ContentSafetyFilter.HIDE_18_PLUS.matches(it) }
+        assertEquals(listOf("Panchayat"), hidden18.map { it.title })
+
+        val only18 = catalog.filter { ContentSafetyFilter.ONLY_18_PLUS.matches(it) }
+        assertEquals(listOf("365 dni", "Erotic Stories", "The Kamasutra Garden"), only18.map { it.title })
+
+        val allTitles = catalog.filter { ContentSafetyFilter.ALL.matches(it) }
+        assertEquals(4, allTitles.size)
+
+        assertEquals(ContentSafetyFilter.HIDE_18_PLUS, ContentSafetyFilter.DEFAULT)
+        assertEquals(ContentSafetyFilter.ONLY_18_PLUS, ContentSafetyFilter.fromStored("only_18_plus"))
+        assertEquals(ContentSafetyFilter.HIDE_18_PLUS, ContentSafetyFilter.fromStored("invalid"))
     }
 }

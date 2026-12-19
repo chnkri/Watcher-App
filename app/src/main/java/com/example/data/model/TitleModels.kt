@@ -1,5 +1,7 @@
 package com.example.data.model
 
+import java.util.Locale
+
 enum class MediaType(val apiValue: String) {
     MOVIE("MOVIE"),
     SERIES("SHOW");
@@ -18,6 +20,116 @@ enum class MediaFilter {
     ALL,
     MOVIES,
     SERIES
+}
+
+enum class ContentSafetyFilter(
+    val label: String,
+    val shortLabel: String,
+    val description: String
+) {
+    HIDE_18_PLUS(
+        label = "Hide 18+",
+        shortLabel = "18+ Off",
+        description = "Filters out 18+ rated and adult movies & series"
+    ),
+    ALL(
+        label = "All Ratings",
+        shortLabel = "All 18+",
+        description = "Shows all age certifications including 18+ titles"
+    ),
+    ONLY_18_PLUS(
+        label = "18+ Only",
+        shortLabel = "18+ Only",
+        description = "Shows only 18+ rated or adult movies & series"
+    );
+
+    fun matches(title: StreamingTitle): Boolean = when (this) {
+        ALL -> true
+        HIDE_18_PLUS -> !TitleMaturityClassifier.is18PlusOrAdult(title)
+        ONLY_18_PLUS -> TitleMaturityClassifier.is18PlusOrAdult(title)
+    }
+
+    companion object {
+        val DEFAULT: ContentSafetyFilter = HIDE_18_PLUS
+
+        fun fromStored(raw: String?): ContentSafetyFilter =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: DEFAULT
+    }
+}
+
+object TitleMaturityClassifier {
+    private val SAFE_CERTIFICATIONS = setOf(
+        "U", "G", "PG", "PG-13", "PG13",
+        "TV-Y", "TV-Y7", "TV-Y7-FV", "TV-G", "TV-PG", "TV-14",
+        "UA", "U/A", "UA7+", "UA13+", "UA16+",
+        "U/A 7+", "U/A 13+", "U/A 16+", "U/A7+", "U/A13+", "U/A16+",
+        "12", "12A", "12+", "13", "13+", "14", "14+", "15", "15+", "16", "16+",
+        "FSK 0", "FSK 6", "FSK 12", "FSK 16", "AL", "ALL", "APPROVED", "PASSED"
+    )
+
+    private val ADULT_CERTIFICATIONS = setOf(
+        "18", "18+", "18A", "A", "S",
+        "X", "XX", "XXX", "NC-17", "NC17",
+        "R18", "R18+", "R-18", "R21", "M18", "M/18",
+        "VM18", "VM-18", "K-18", "K18", "19", "19+",
+        "MA17+", "TV-MA", "ADULT", "AO",
+        "FSK 18", "FSK18", "FSK-18", "BBFC 18",
+        "E18", "C18", "B18", "N-18", "N18",
+        "KT-18", "T-18", "18SG", "18PL", "18SX", "18PA", "P18", "UA18+"
+    )
+
+    private val ADULT_GENRE_TOKENS = setOf(
+        "erotic", "erotica", "adult", "porn", "porno", "pornography", "xxx", "hentai"
+    )
+
+    private val TITLE_ADULT_REGEX = Regex(
+        "\\b(sex|erotic|erotica|eroticism|kamasutra|kama\\s+sutra|porn|porno|pornographic|pornography|xxx|softcore|hardcore|hentai|nude|nudity|stripper|striptease|brothel|18\\+)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val DESCRIPTION_ADULT_REGEX = Regex(
+        "\\b(erotic|erotica|eroticism|kamasutra|kama\\s+sutra|porn|porno|pornographic|pornography|xxx|softcore|hardcore|hentai|brothel|striptease|nude\\s+photograph(?:s|y)?|nude\\s+calendar|full[- ]frontal|explicit\\s+sex|sexual\\s+intimacy|sex\\s+and\\s+intimacy|advice\\s+on\\s+sex|addition\\s+of\\s+erotic|high[- ]?price[d]?\\s+escorts?|adult\\s+film(?:s)?)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun is18PlusCertification(certification: String?): Boolean {
+        val raw = certification?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotBlank() }
+            ?: return false
+        if (raw in SAFE_CERTIFICATIONS) return false
+        if (raw in ADULT_CERTIFICATIONS) return true
+        return raw.contains("NC-17") ||
+            raw.contains("NC17") ||
+            raw.contains("TV-MA") ||
+            raw.contains("XXX") ||
+            raw.contains("R18") ||
+            raw.contains("R-18") ||
+            raw.contains("R21") ||
+            raw.contains("VM18") ||
+            raw.contains("FSK 18") ||
+            raw.contains("FSK18") ||
+            raw.matches(Regex("^([A-Z/]{1,4}[- ]?)?18([A-Z+]{0,2})$"))
+    }
+
+    fun hasAdultContentSignals(title: StreamingTitle): Boolean {
+        if (title.genres.any { genre ->
+                val lower = genre.lowercase(Locale.US)
+                ADULT_GENRE_TOKENS.any { token -> lower.contains(token) }
+            }
+        ) {
+            return true
+        }
+        if (TITLE_ADULT_REGEX.containsMatchIn(title.title)) {
+            return true
+        }
+        val desc = title.shortDescription
+        if (!desc.isNullOrBlank() && DESCRIPTION_ADULT_REGEX.containsMatchIn(desc)) {
+            return true
+        }
+        return false
+    }
+
+    fun is18PlusOrAdult(title: StreamingTitle): Boolean =
+        is18PlusCertification(title.ageCertification) || hasAdultContentSignals(title)
 }
 
 enum class VideoQuality(val label: String, val rank: Int) {
@@ -407,7 +519,8 @@ data class AppDisplayPreferences(
     val showSeriesSeasons: Boolean = true,
     val showCriticRatings: Boolean = true,
     val liquidGlassIntensity: Float = DEFAULT_LIQUID_GLASS_INTENSITY,
-    val colorTheme: AppColorTheme = AppColorTheme.DEFAULT
+    val colorTheme: AppColorTheme = AppColorTheme.DEFAULT,
+    val contentSafetyFilter: ContentSafetyFilter = ContentSafetyFilter.DEFAULT
 ) {
     val clampedGlassIntensity: Float
         get() = liquidGlassIntensity.coerceIn(0f, 1f)
@@ -507,7 +620,8 @@ data class StreamingTitle(
     val runtimeMinutes: Int?,
     val genres: List<String>,
     val justWatchPath: String?,
-    val homeStreamingOffers: List<StreamingServiceOffer> = emptyList()
+    val homeStreamingOffers: List<StreamingServiceOffer> = emptyList(),
+    val ageCertification: String? = null
 ) {
     fun withRottenTomatoes(rating: RottenTomatoesRating): StreamingTitle = copy(
         rottenTomatoesScore = rating.tomatometerPercent ?: rottenTomatoesScore,

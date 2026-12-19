@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.util.Log
+import com.example.data.model.ContentSafetyFilter
 import com.example.data.model.CountryAvailability
 import com.example.data.model.GlobalAvailabilityReport
 import com.example.data.model.LibraryServiceFilter
@@ -9,6 +10,7 @@ import com.example.data.model.NetflixCountryCatalog
 import com.example.data.model.RottenTomatoesRating
 import com.example.data.model.SeriesSeasonReport
 import com.example.data.model.StreamingTitle
+import com.example.data.remote.CatalogTitlesResult
 import com.example.data.remote.JustWatchClient
 import com.example.data.remote.RottenTomatoesClient
 import kotlinx.coroutines.CancellationException
@@ -69,16 +71,37 @@ class StreamingRepository(
         filter: MediaFilter,
         genre: com.example.data.model.DiscoveryGenre = com.example.data.model.DiscoveryGenre.ALL,
         minImdbScore: Double? = null,
-        serviceFilter: LibraryServiceFilter = LibraryServiceFilter.ALL
-    ): List<StreamingTitle> {
-        return client.searchTitles(
+        serviceFilter: LibraryServiceFilter = LibraryServiceFilter.ALL,
+        contentSafetyFilter: ContentSafetyFilter = ContentSafetyFilter.ALL
+    ): List<StreamingTitle> = searchTitlesWithStats(
+        query = query,
+        countryCode = countryCode,
+        filter = filter,
+        genre = genre,
+        minImdbScore = minImdbScore,
+        serviceFilter = serviceFilter,
+        contentSafetyFilter = contentSafetyFilter
+    ).titles
+
+    suspend fun searchTitlesWithStats(
+        query: String,
+        countryCode: String,
+        filter: MediaFilter,
+        genre: com.example.data.model.DiscoveryGenre = com.example.data.model.DiscoveryGenre.ALL,
+        minImdbScore: Double? = null,
+        serviceFilter: LibraryServiceFilter = LibraryServiceFilter.ALL,
+        contentSafetyFilter: ContentSafetyFilter = ContentSafetyFilter.ALL
+    ): CatalogTitlesResult {
+        val result = client.searchTitlesWithStats(
             query = query,
             countryCode = countryCode,
             filter = filter,
             genre = genre,
             minImdbScore = minImdbScore,
-            serviceFilter = serviceFilter
-        ).map { applyCachedRottenTomatoes(it) }
+            serviceFilter = serviceFilter,
+            contentSafetyFilter = contentSafetyFilter
+        )
+        return result.copy(titles = result.titles.map { applyCachedRottenTomatoes(it) })
     }
 
     suspend fun discoverTitles(
@@ -86,26 +109,47 @@ class StreamingRepository(
         filter: MediaFilter,
         genre: com.example.data.model.DiscoveryGenre = com.example.data.model.DiscoveryGenre.ALL,
         minImdbScore: Double? = null,
-        serviceFilter: LibraryServiceFilter = LibraryServiceFilter.ALL
-    ): List<StreamingTitle> {
-        return client.discoverTitles(
+        serviceFilter: LibraryServiceFilter = LibraryServiceFilter.ALL,
+        contentSafetyFilter: ContentSafetyFilter = ContentSafetyFilter.ALL
+    ): List<StreamingTitle> = discoverTitlesWithStats(
+        countryCode = countryCode,
+        filter = filter,
+        genre = genre,
+        minImdbScore = minImdbScore,
+        serviceFilter = serviceFilter,
+        contentSafetyFilter = contentSafetyFilter
+    ).titles
+
+    suspend fun discoverTitlesWithStats(
+        countryCode: String,
+        filter: MediaFilter,
+        genre: com.example.data.model.DiscoveryGenre = com.example.data.model.DiscoveryGenre.ALL,
+        minImdbScore: Double? = null,
+        serviceFilter: LibraryServiceFilter = LibraryServiceFilter.ALL,
+        contentSafetyFilter: ContentSafetyFilter = ContentSafetyFilter.ALL
+    ): CatalogTitlesResult {
+        val result = client.discoverTitlesWithStats(
             countryCode = countryCode,
             filter = filter,
             genre = genre,
             minImdbScore = minImdbScore,
-            serviceFilter = serviceFilter
-        ).map { applyCachedRottenTomatoes(it) }
+            serviceFilter = serviceFilter,
+            contentSafetyFilter = contentSafetyFilter
+        )
+        return result.copy(titles = result.titles.map { applyCachedRottenTomatoes(it) })
     }
 
     suspend fun getCountryLibrary(
         countryCode: String,
         filter: MediaFilter,
-        serviceFilter: LibraryServiceFilter = LibraryServiceFilter.ALL
+        serviceFilter: LibraryServiceFilter = LibraryServiceFilter.ALL,
+        contentSafetyFilter: ContentSafetyFilter = ContentSafetyFilter.ALL
     ): List<StreamingTitle> {
         return client.getLibraryTitles(
             countryCode = countryCode,
             filter = filter,
-            serviceFilter = serviceFilter
+            serviceFilter = serviceFilter,
+            contentSafetyFilter = contentSafetyFilter
         ).map { applyCachedRottenTomatoes(it) }
     }
 

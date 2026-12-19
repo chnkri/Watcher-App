@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AppColorTheme
 import com.example.data.model.AppDisplayPreferences
+import com.example.data.model.ContentSafetyFilter
 import com.example.data.model.WatchlistSortMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -35,6 +36,7 @@ class UserPreferencesRepository(private val context: Context) {
         val SHOW_CRITIC_RATINGS = booleanPreferencesKey("pref_show_critic_ratings")
         val LIQUID_GLASS_INTENSITY = floatPreferencesKey("pref_liquid_glass_intensity")
         val COLOR_THEME = stringPreferencesKey("pref_color_theme")
+        val CONTENT_SAFETY_FILTER = stringPreferencesKey("pref_content_safety_filter")
     }
 
     private val defaultCountryCode: String
@@ -70,7 +72,8 @@ class UserPreferencesRepository(private val context: Context) {
             showCriticRatings = prefs[Keys.SHOW_CRITIC_RATINGS] ?: true,
             liquidGlassIntensity = (prefs[Keys.LIQUID_GLASS_INTENSITY]
                 ?: AppDisplayPreferences.DEFAULT_LIQUID_GLASS_INTENSITY).coerceIn(0f, 1f),
-            colorTheme = AppColorTheme.fromStored(prefs[Keys.COLOR_THEME])
+            colorTheme = AppColorTheme.fromStored(prefs[Keys.COLOR_THEME]),
+            contentSafetyFilter = ContentSafetyFilter.fromStored(prefs[Keys.CONTENT_SAFETY_FILTER])
         )
     }
 
@@ -103,6 +106,7 @@ class UserPreferencesRepository(private val context: Context) {
             prefs[Keys.SHOW_CRITIC_RATINGS] = updated.showCriticRatings
             prefs[Keys.LIQUID_GLASS_INTENSITY] = updated.clampedGlassIntensity
             prefs[Keys.COLOR_THEME] = updated.colorTheme.name
+            prefs[Keys.CONTENT_SAFETY_FILTER] = updated.contentSafetyFilter.name
         }
     }
 

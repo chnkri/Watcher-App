@@ -1,6 +1,7 @@
 package com.example.data.remote
 
 import android.util.Log
+import com.example.data.model.ContentSafetyFilter
 import com.example.data.model.CountryAvailability
 import com.example.data.model.DiscoveryGenre
 import com.example.data.model.LibraryServiceFilter
@@ -12,6 +13,7 @@ import com.example.data.model.SeasonStreamingInfo
 import com.example.data.model.SeriesSeasonReport
 import com.example.data.model.StreamingServiceOffer
 import com.example.data.model.StreamingTitle
+import com.example.data.model.TitleMaturityClassifier
 import com.example.data.model.VideoQuality
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -31,6 +33,11 @@ private const val GRAPHQL_ENDPOINT = "https://apis.justwatch.com/graphql"
 private const val IMAGE_BASE_URL = "https://images.justwatch.com"
 private const val JUSTWATCH_WEB_BASE = "https://www.justwatch.com"
 
+data class CatalogTitlesResult(
+    val titles: List<StreamingTitle>,
+    val hidden18PlusCount: Int = 0
+)
+
 class JustWatchClient(
     private val httpClient: OkHttpClient = defaultOkHttpClient()
 ) {
@@ -45,11 +52,38 @@ class JustWatchClient(
         genre: DiscoveryGenre = DiscoveryGenre.ALL,
         minImdbScore: Double? = null,
         serviceFilter: LibraryServiceFilter = LibraryServiceFilter.ALL,
+        contentSafetyFilter: ContentSafetyFilter = ContentSafetyFilter.ALL,
         limit: Int = 24
-    ): List<StreamingTitle> = withContext(Dispatchers.IO) {
+    ): List<StreamingTitle> = searchTitlesWithStats(
+        query = query,
+        countryCode = countryCode,
+        filter = filter,
+        genre = genre,
+        minImdbScore = minImdbScore,
+        serviceFilter = serviceFilter,
+        contentSafetyFilter = contentSafetyFilter,
+        limit = limit
+    ).titles
+
+    suspend fun searchTitlesWithStats(
+        query: String,
+        countryCode: String,
+        filter: MediaFilter,
+        genre: DiscoveryGenre = DiscoveryGenre.ALL,
+        minImdbScore: Double? = null,
+        serviceFilter: LibraryServiceFilter = LibraryServiceFilter.ALL,
+        contentSafetyFilter: ContentSafetyFilter = ContentSafetyFilter.ALL,
+        limit: Int = 24
+    ): CatalogTitlesResult = withContext(Dispatchers.IO) {
         val normalizedCountry = countryCode.uppercase(Locale.US)
-        val hasClientRefinement = minImdbScore != null || genre != DiscoveryGenre.ALL
-        val fetchLimit = if (hasClientRefinement) maxOf(limit, 72) else limit
+        val hasClientRefinement = minImdbScore != null ||
+            genre != DiscoveryGenre.ALL ||
+            contentSafetyFilter != ContentSafetyFilter.ALL
+        val fetchLimit = when {
+            contentSafetyFilter == ContentSafetyFilter.ONLY_18_PLUS -> maxOf(limit, 96)
+            hasClientRefinement -> maxOf(limit, 72)
+            else -> limit
+        }
         val resolvedPackages = if (serviceFilter != LibraryServiceFilter.ALL) {
             resolvePackageCodes(normalizedCountry, serviceFilter)
         } else {
@@ -70,10 +104,11 @@ class JustWatchClient(
             limit = fetchLimit,
             filterJson = filterObj
         )
-        applyDiscoveryPostFilters(
+        applyDiscoveryPostFiltersWithStats(
             titles = rawResults,
             genre = genre,
             minImdbScore = minImdbScore,
+            contentSafetyFilter = contentSafetyFilter,
             limit = limit,
             sortByImdbWhenFiltered = query.isBlank(),
             serverFilteredByGenre = serverFilteredByGenre
@@ -86,11 +121,37 @@ class JustWatchClient(
         genre: DiscoveryGenre = DiscoveryGenre.ALL,
         minImdbScore: Double? = null,
         serviceFilter: LibraryServiceFilter = LibraryServiceFilter.ALL,
+        contentSafetyFilter: ContentSafetyFilter = ContentSafetyFilter.ALL,
         limit: Int = 24
-    ): List<StreamingTitle> = withContext(Dispatchers.IO) {
+    ): List<StreamingTitle> = discoverTitlesWithStats(
+        countryCode = countryCode,
+        filter = filter,
+        genre = genre,
+        minImdbScore = minImdbScore,
+        serviceFilter = serviceFilter,
+        contentSafetyFilter = contentSafetyFilter,
+        limit = limit
+    ).titles
+
+    suspend fun discoverTitlesWithStats(
+        countryCode: String,
+        filter: MediaFilter,
+        genre: DiscoveryGenre = DiscoveryGenre.ALL,
+        minImdbScore: Double? = null,
+        serviceFilter: LibraryServiceFilter = LibraryServiceFilter.ALL,
+        contentSafetyFilter: ContentSafetyFilter = ContentSafetyFilter.ALL,
+        limit: Int = 24
+    ): CatalogTitlesResult = withContext(Dispatchers.IO) {
         val normalizedCountry = countryCode.uppercase(Locale.US)
         val hasRatingFilter = minImdbScore != null
-        val fetchLimit = if (hasRatingFilter || genre != DiscoveryGenre.ALL) maxOf(limit, 72) else limit
+        val hasClientRefinement = hasRatingFilter ||
+            genre != DiscoveryGenre.ALL ||
+            contentSafetyFilter != ContentSafetyFilter.ALL
+        val fetchLimit = when {
+            contentSafetyFilter == ContentSafetyFilter.ONLY_18_PLUS -> maxOf(limit, 96)
+            hasClientRefinement -> maxOf(limit, 72)
+            else -> limit
+        }
         val resolvedPackages = if (serviceFilter != LibraryServiceFilter.ALL) {
             resolvePackageCodes(normalizedCountry, serviceFilter)
         } else {
@@ -111,10 +172,11 @@ class JustWatchClient(
             limit = fetchLimit,
             filterJson = filterObj
         )
-        applyDiscoveryPostFilters(
+        applyDiscoveryPostFiltersWithStats(
             titles = rawResults,
             genre = genre,
             minImdbScore = minImdbScore,
+            contentSafetyFilter = contentSafetyFilter,
             limit = limit,
             sortByImdbWhenFiltered = hasRatingFilter,
             serverFilteredByGenre = serverFilteredByGenre
@@ -125,6 +187,7 @@ class JustWatchClient(
         countryCode: String,
         filter: MediaFilter,
         serviceFilter: LibraryServiceFilter = LibraryServiceFilter.ALL,
+        contentSafetyFilter: ContentSafetyFilter = ContentSafetyFilter.ALL,
         limit: Int = 24
     ): List<StreamingTitle> = discoverTitles(
         countryCode = countryCode,
@@ -132,6 +195,7 @@ class JustWatchClient(
         genre = DiscoveryGenre.ALL,
         minImdbScore = null,
         serviceFilter = serviceFilter,
+        contentSafetyFilter = contentSafetyFilter,
         limit = limit
     )
 
@@ -253,14 +317,15 @@ class JustWatchClient(
         }
     }
 
-    private fun applyDiscoveryPostFilters(
+    private fun applyDiscoveryPostFiltersWithStats(
         titles: List<StreamingTitle>,
         genre: DiscoveryGenre,
         minImdbScore: Double?,
+        contentSafetyFilter: ContentSafetyFilter,
         limit: Int,
         sortByImdbWhenFiltered: Boolean,
         serverFilteredByGenre: Boolean = false
-    ): List<StreamingTitle> {
+    ): CatalogTitlesResult {
         var result = titles
         if (genre != DiscoveryGenre.ALL) {
             val hasGenreMetadata = result.any { it.genres.isNotEmpty() }
@@ -287,7 +352,17 @@ class JustWatchClient(
                 )
             }
         }
-        return result.take(limit)
+        var hidden18PlusCount = 0
+        if (contentSafetyFilter == ContentSafetyFilter.HIDE_18_PLUS) {
+            hidden18PlusCount = result.count { TitleMaturityClassifier.is18PlusOrAdult(it) }
+            result = result.filterNot { TitleMaturityClassifier.is18PlusOrAdult(it) }
+        } else if (contentSafetyFilter == ContentSafetyFilter.ONLY_18_PLUS) {
+            result = result.filter { TitleMaturityClassifier.is18PlusOrAdult(it) }
+        }
+        return CatalogTitlesResult(
+            titles = result.take(limit),
+            hidden18PlusCount = hidden18PlusCount
+        )
     }
 
     private fun resolvePackageCodes(
@@ -1037,6 +1112,9 @@ class JustWatchClient(
             }
 
             val fullPath = content.optString("fullPath").takeIf { it.isNotBlank() }
+            val ageCertification = content.optString("ageCertification")
+                .trim()
+                .takeIf { it.isNotBlank() }
             val inlineOffers = parseOffersArray(node.optJSONArray("offers"), fullPath, countryCode)
 
             results.add(
@@ -1052,7 +1130,8 @@ class JustWatchClient(
                     runtimeMinutes = runtime,
                     genres = genres.distinct().take(3),
                     justWatchPath = fullPath,
-                    homeStreamingOffers = inlineOffers
+                    homeStreamingOffers = inlineOffers,
+                    ageCertification = ageCertification
                 )
             )
         }
@@ -1174,6 +1253,7 @@ class JustWatchClient(
                     content(country: ${'$'}country, language: ${'$'}language) {
                       title
                       originalReleaseYear
+                      ageCertification
                       shortDescription
                       posterUrl
                       runtime
@@ -1209,6 +1289,7 @@ class JustWatchClient(
                     content(country: ${'$'}country, language: ${'$'}language) {
                       title
                       originalReleaseYear
+                      ageCertification
                       shortDescription
                       posterUrl
                       runtime

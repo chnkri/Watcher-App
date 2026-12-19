@@ -609,6 +609,13 @@ class AppFullTrialRunRobolectricTest {
             composeTestRule.waitForIdle()
             assertEquals(expectedGlass, currentPrefs.clampedGlassIntensity, 0.02f)
 
+            composeTestRule.onNodeWithTag("toggle_hide_18_plus").performScrollTo().performClick()
+            composeTestRule.waitForIdle()
+            assertEquals(com.example.data.model.ContentSafetyFilter.ALL, currentPrefs.contentSafetyFilter)
+            composeTestRule.onNodeWithTag("toggle_hide_18_plus").performClick()
+            composeTestRule.waitForIdle()
+            assertEquals(com.example.data.model.ContentSafetyFilter.HIDE_18_PLUS, currentPrefs.contentSafetyFilter)
+
             composeTestRule.onNodeWithTag("preset_minimal_button").performClick()
             composeTestRule.waitForIdle()
             assertTrue(currentPrefs.isMinimalMode)
@@ -619,10 +626,11 @@ class AppFullTrialRunRobolectricTest {
             assertTrue(currentPrefs.isDetailedMode)
             assertEquals(targetTheme, currentPrefs.colorTheme)
 
-            // B. Search Screen (genre tag auto-discovery header + search box)
+            // B. Search Screen (genre tag auto-discovery header, 18+ filter pill + search box)
             activeScreen = "SEARCH"
             composeTestRule.waitForIdle()
             composeTestRule.onNodeWithTag("title_search_input").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("search_content_safety_dropdown").assertIsDisplayed()
 
             // C. Title Detail Screen + Collapsible Similar Movies & Available Countries
             activeScreen = "DETAIL"

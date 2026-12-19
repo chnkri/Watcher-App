@@ -91,8 +91,10 @@ import com.example.data.model.GlobalAvailabilityReport
 import com.example.data.model.MediaType
 import com.example.data.model.NetflixCountry
 import com.example.data.model.StreamingTitle
+import com.example.data.model.TitleMaturityClassifier
 import com.example.data.model.WatchlistItem
 import com.example.data.model.WorldRegion
+import com.example.ui.components.AgeCertificationBadge
 import com.example.ui.components.CountryAvailabilityRow
 import com.example.ui.components.ErrorStateCard
 import com.example.ui.components.ImdbRatingPill
@@ -1177,6 +1179,13 @@ private fun TitleHeroSection(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         MediaTypeBadge(mediaType = title.mediaType)
+                        val isAdult = TitleMaturityClassifier.is18PlusOrAdult(title)
+                        if (isAdult || !title.ageCertification.isNullOrBlank()) {
+                            AgeCertificationBadge(
+                                certification = title.ageCertification,
+                                is18Plus = isAdult
+                            )
+                        }
                         title.imdbScore?.let { score ->
                             ImdbRatingPill(score = score, showBrandLabel = true)
                         }

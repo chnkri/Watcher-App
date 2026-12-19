@@ -74,6 +74,7 @@ import com.example.R
 import com.example.data.model.MediaFilter
 import com.example.data.model.MediaType
 import com.example.data.model.StreamingTitle
+import com.example.data.model.TitleMaturityClassifier
 import com.example.ui.theme.PopcornGold
 import com.example.ui.theme.TomatoFreshLeaf
 import com.example.ui.theme.TomatoFreshRed
@@ -131,6 +132,13 @@ fun TitleListCard(
                         verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         MediaTypeBadge(mediaType = title.mediaType)
+                        val isAdult = TitleMaturityClassifier.is18PlusOrAdult(title)
+                        if (isAdult || !title.ageCertification.isNullOrBlank()) {
+                            AgeCertificationBadge(
+                                certification = title.ageCertification,
+                                is18Plus = isAdult
+                            )
+                        }
                         title.releaseYear?.let { year ->
                             Text(
                                 text = year.toString(),
@@ -374,14 +382,29 @@ fun TitlePosterGridCard(
                     title.releaseYear?.let { add(it.toString()) }
                     if (title.genres.isNotEmpty()) add(title.genres.first())
                 }.joinToString(" • ")
-                if (meta.isNotEmpty()) {
-                    Text(
-                        text = meta,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                val isAdult = TitleMaturityClassifier.is18PlusOrAdult(title)
+                if (meta.isNotEmpty() || isAdult) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (isAdult) {
+                            AgeCertificationBadge(
+                                certification = title.ageCertification,
+                                is18Plus = true
+                            )
+                        }
+                        if (meta.isNotEmpty()) {
+                            Text(
+                                text = meta,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -536,6 +559,49 @@ fun MediaTypeBadge(
                 MaterialTheme.colorScheme.onSurface
             },
             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+        )
+    }
+}
+
+@Composable
+fun AgeCertificationBadge(
+    certification: String?,
+    is18Plus: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val label = if (is18Plus) {
+        certification?.trim()?.takeIf { it.isNotBlank() && (it.contains("18") || it == "NC-17" || it == "TV-MA") }
+            ?: stringResource(R.string.badge_18_plus)
+    } else {
+        certification?.trim().orEmpty()
+    }
+    if (label.isBlank()) return
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(6.dp),
+        color = if (is18Plus) {
+            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.9f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        border = BorderStroke(
+            width = 0.7.dp,
+            color = if (is18Plus) {
+                MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            }
+        )
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (is18Plus) {
+                MaterialTheme.colorScheme.onErrorContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
         )
     }
 }

@@ -648,6 +648,7 @@ private fun StreamAtlasShell(
                             onGenreChanged = streamViewModel::onSearchGenreChanged,
                             onMinRatingChanged = streamViewModel::onSearchMinRatingChanged,
                             onServiceChanged = streamViewModel::onSearchServiceChanged,
+                            onContentSafetyFilterChanged = streamViewModel::onSearchContentSafetyChanged,
                             onClearDiscoveryFilters = streamViewModel::onClearDiscoveryFilters,
                             onClearRecentSearches = streamViewModel::clearRecentSearches,
                             onOpenHomeRegionPicker = { showHomeRegionDialog = true },
